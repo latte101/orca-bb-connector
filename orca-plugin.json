@@ -1,0 +1,97 @@
+{
+  "manifestVersion": 2,
+  "id": "bitbucket-connector",
+  "name": "Bitbucket",
+  "version": "0.1.0",
+  "description": "Self-hosted Bitbucket Data Center / Server connector for Orca: Pull Requests, CI builds, code review, status bar, and worktree/agent workflows.",
+  "repository": "https://github.com/latte101/orca-bb-connector",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "bitbucket-connector",
+        "title": "Bitbucket",
+        "icon": "branch",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "bitbucket-status",
+        "text": "Bitbucket",
+        "icon": "branch",
+        "tooltip": "Bitbucket Pull Requests & CI status",
+        "command": "bitbucket.refresh"
+      }
+    ],
+    "commands": [
+      {
+        "id": "bitbucket.refresh",
+        "title": "Bitbucket: Refresh Pull Requests & CI Status"
+      },
+      {
+        "id": "bitbucket.testConnection",
+        "title": "Bitbucket: Test Server Connection"
+      }
+    ],
+    "events": [
+      { "on": "workspace.changed" },
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" }
+    ],
+    "settings": [
+      {
+        "key": "baseUrl",
+        "type": "string",
+        "default": "",
+        "title": "Bitbucket Server URL",
+        "description": "Base URL of your self-hosted Bitbucket Data Center / Server instance (e.g. https://bitbucket.example.com)."
+      },
+      {
+        "key": "defaultProject",
+        "type": "string",
+        "default": "",
+        "title": "Default Project Key",
+        "description": "Optional fallback Bitbucket project key when not inside a Bitbucket Git repository."
+      },
+      {
+        "key": "defaultRepo",
+        "type": "string",
+        "default": "",
+        "title": "Default Repository Slug",
+        "description": "Optional fallback Bitbucket repository slug."
+      },
+      {
+        "key": "defaultAgent",
+        "type": "string",
+        "default": "claude",
+        "title": "Default Agent",
+        "description": "Agent CLI launched for PR review and feedback workflows."
+      },
+      {
+        "key": "pollIntervalSeconds",
+        "type": "number",
+        "default": 60,
+        "title": "Status Poll Interval (seconds)",
+        "description": "How often to refresh the active workspace PR and CI status bar indicator (minimum 15s, 0 to disable)."
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "secrets:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "workspace:create" },
+    { "kind": "agent:launch" },
+    { "kind": "notifications:show" }
+  ]
+}
