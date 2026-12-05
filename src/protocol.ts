@@ -10,15 +10,23 @@ import type {
   PullRequestState,
   ReviewStatus
 } from './bitbucket.ts'
+import type { BotTemplateDefinition, BotTemplateId } from './bots.ts'
+import type { JiraServerInfo } from './jira.ts'
 
 export type PluginConfigState = {
   baseUrl: string
   hasToken: boolean
   defaultProject: string
   defaultRepo: string
+  jiraBaseUrl: string
+  hasJiraToken: boolean
+  jiraProjectKey: string
+  specsProject: string
+  specsRepo: string
   defaultAgent: string
   pollIntervalSeconds: number
   configured: boolean
+  jiraConfigured: boolean
 }
 
 export type RepoCoords = {
@@ -56,6 +64,29 @@ export type PrDetailPayload = {
 
 export type PrWorktreeMode = 'open' | 'review' | 'fix'
 
+export type BotAutomationInfo = {
+  id: string
+  name: string
+  agent: string
+  schedule: string | null
+  enabled: boolean
+  projectId: string | null
+  nextRunAt: number | null
+  lastRunAt: number | null
+}
+
+export type BotCatalogItem = {
+  template: BotTemplateDefinition
+  automation: BotAutomationInfo | null
+  soulMarkdown: string
+}
+
+export type OrcaProjectChoice = {
+  id: string
+  name: string
+  hostId: string | null
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'config.get': {
@@ -68,6 +99,12 @@ declare module 'orca' {
         clearToken?: boolean
         defaultProject?: string
         defaultRepo?: string
+        jiraBaseUrl?: string
+        jiraToken?: string
+        clearJiraToken?: boolean
+        jiraProjectKey?: string
+        specsProject?: string
+        specsRepo?: string
         defaultAgent?: string
         pollIntervalSeconds?: number
         testConnection?: boolean
@@ -75,6 +112,7 @@ declare module 'orca' {
       output: {
         config: PluginConfigState
         serverInfo: BitbucketServerInfo | null
+        jiraInfo: JiraServerInfo | null
         error: string | null
       }
     }
@@ -82,6 +120,13 @@ declare module 'orca' {
       output: {
         ok: boolean
         serverInfo: BitbucketServerInfo | null
+        error: string | null
+      }
+    }
+    'jira.test': {
+      output: {
+        ok: boolean
+        jiraInfo: JiraServerInfo | null
         error: string | null
       }
     }
@@ -178,6 +223,54 @@ declare module 'orca' {
         workspaceId: string
         terminalId: string | null
         created: boolean
+        message: string
+      }
+    }
+    'bots.list': {
+      output: {
+        items: BotCatalogItem[]
+        projects: OrcaProjectChoice[]
+      }
+    }
+    'bots.createAutomation': {
+      input: {
+        templateId: BotTemplateId
+        schedule?: string
+        projectId?: string
+        agent?: string
+        enabled?: boolean
+      }
+      output: {
+        automationId: string
+        message: string
+      }
+    }
+    'bots.toggleAutomation': {
+      input: {
+        automationId: string
+        enabled: boolean
+      }
+      output: {
+        updated: boolean
+        message: string
+      }
+    }
+    'bots.deleteAutomation': {
+      input: {
+        automationId: string
+      }
+      output: {
+        deleted: boolean
+        message: string
+      }
+    }
+    'bots.runNow': {
+      input: {
+        templateId: BotTemplateId
+      }
+      output: {
+        workspaceId: string
+        terminalId: string
         message: string
       }
     }

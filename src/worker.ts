@@ -10,8 +10,18 @@ import {
   type BitbucketPullRequest,
   type FetchLike
 } from './bitbucket.ts'
+import {
+  BOT_TEMPLATES,
+  buildBotPrompt,
+  buildBotSoulMarkdown,
+  getBotTemplate,
+  type BotStackContext
+} from './bots.ts'
 import { detectGitRemote, makePrWorktreeName, parseBitbucketRemote } from './git.ts'
+import { JiraClient, JiraError, type JiraServerInfo } from './jira.ts'
 import type {
+  BotCatalogItem,
+  OrcaProjectChoice,
   PluginConfigState,
   PrDetailPayload,
   PrWorktreeMode,
@@ -20,6 +30,8 @@ import type {
 } from './protocol.ts'
 
 const TOKEN_SECRET_KEY = 'bitbucket.httpAccessToken'
+const JIRA_TOKEN_SECRET_KEY = 'jira.personalAccessToken'
+const BOT_AUTOMATION_MAP_KEY = 'bots.automationIds'
 const STATUS_BAR_ID = 'bitbucket-status'
 const MIN_POLL_SECONDS = 15
 
@@ -31,7 +43,7 @@ export type WorkerDeps = {
 }
 
 function toHostError(error: unknown): Error & { code: string } {
-  if (error instanceof BitbucketError) {
+  if (error instanceof BitbucketError || error instanceof JiraError) {
     const wrapped = new Error(error.message) as Error & { code: string }
     wrapped.code = error.code
     return wrapped
@@ -142,15 +154,21 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
     let lastStatus: WorkspaceBitbucketStatus | null = null
     let refreshInFlight: Promise<WorkspaceBitbucketStatus> | null = null
 
-    async function readConfig(): Promise<PluginConfigState & { token: string }> {
-      const [settings, tokenRaw] = await Promise.all([
+    async function readConfig(): Promise<PluginConfigState & { token: string; jiraToken: string }> {
+      const [settings, tokenRaw, jiraTokenRaw] = await Promise.all([
         orca.settings.get(),
-        orca.secrets.get(TOKEN_SECRET_KEY)
+        orca.secrets.get(TOKEN_SECRET_KEY),
+        orca.secrets.get(JIRA_TOKEN_SECRET_KEY)
       ])
       const baseUrl = normalizeBaseUrl(readStringSetting(settings, 'baseUrl'))
       const token = (tokenRaw ?? '').trim()
       const defaultProject = readStringSetting(settings, 'defaultProject').toUpperCase()
       const defaultRepo = readStringSetting(settings, 'defaultRepo')
+      const jiraBaseUrl = normalizeBaseUrl(readStringSetting(settings, 'jiraBaseUrl'))
+      const jiraToken = (jiraTokenRaw ?? '').trim()
+      const jiraProjectKey = readStringSetting(settings, 'jiraProjectKey').toUpperCase()
+      const specsProject = readStringSetting(settings, 'specsProject').toUpperCase()
+      const specsRepo = readStringSetting(settings, 'specsRepo')
       const defaultAgent = readStringSetting(settings, 'defaultAgent', 'claude') || 'claude'
       const pollIntervalSeconds = readNumberSetting(settings, 'pollIntervalSeconds', 60)
 
@@ -160,22 +178,63 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
         hasToken: token.length > 0,
         defaultProject,
         defaultRepo,
+        jiraBaseUrl,
+        jiraToken,
+        hasJiraToken: jiraToken.length > 0,
+        jiraProjectKey,
+        specsProject,
+        specsRepo,
         defaultAgent,
         pollIntervalSeconds,
-        configured: Boolean(baseUrl && token)
+        configured: Boolean(baseUrl && token),
+        jiraConfigured: Boolean(jiraBaseUrl && jiraToken)
       }
     }
 
-    function publicConfig(cfg: PluginConfigState & { token?: string }): PluginConfigState {
+    function publicConfig(
+      cfg: PluginConfigState & { token?: string; jiraToken?: string }
+    ): PluginConfigState {
       return {
         baseUrl: cfg.baseUrl,
         hasToken: cfg.hasToken,
         defaultProject: cfg.defaultProject,
         defaultRepo: cfg.defaultRepo,
+        jiraBaseUrl: cfg.jiraBaseUrl,
+        hasJiraToken: cfg.hasJiraToken,
+        jiraProjectKey: cfg.jiraProjectKey,
+        specsProject: cfg.specsProject,
+        specsRepo: cfg.specsRepo,
         defaultAgent: cfg.defaultAgent,
         pollIntervalSeconds: cfg.pollIntervalSeconds,
-        configured: cfg.configured
+        configured: cfg.configured,
+        jiraConfigured: cfg.jiraConfigured
       }
+    }
+
+    function toBotStackContext(cfg: PluginConfigState): BotStackContext {
+      return {
+        bitbucketUrl: cfg.baseUrl,
+        defaultProject: cfg.defaultProject,
+        defaultRepo: cfg.defaultRepo,
+        jiraUrl: cfg.jiraBaseUrl,
+        jiraProjectKey: cfg.jiraProjectKey,
+        specsProject: cfg.specsProject,
+        specsRepo: cfg.specsRepo
+      }
+    }
+
+    async function readBotAutomationMap(): Promise<Record<string, string>> {
+      const raw = await orca.storage.get(BOT_AUTOMATION_MAP_KEY)
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+      const result: Record<string, string> = {}
+      for (const [k, v] of Object.entries(raw)) {
+        if (typeof v === 'string' && v) result[k] = v
+      }
+      return result
+    }
+
+    async function saveBotAutomationMap(map: Record<string, string>): Promise<void> {
+      await orca.storage.set(BOT_AUTOMATION_MAP_KEY, map)
     }
 
     async function getClient(): Promise<BitbucketClient> {
@@ -192,6 +251,18 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
       cachedClient = new BitbucketClient({ baseUrl: cfg.baseUrl, token: cfg.token }, fetchImpl)
       cachedClientKey = key
       return cachedClient
+    }
+
+    async function getJiraClient(): Promise<JiraClient> {
+      const cfg = await readConfig()
+      if (!cfg.jiraBaseUrl || !cfg.jiraToken) {
+        throw new JiraError(
+          'Jira is not configured yet. Open Settings to enter your Jira Server URL and Personal Access Token.',
+          0,
+          'invalid_params'
+        )
+      }
+      return new JiraClient({ baseUrl: cfg.jiraBaseUrl, token: cfg.jiraToken }, fetchImpl)
     }
 
     async function resolveRepoForPath(
@@ -340,7 +411,10 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
           text = `BB #${pr.id} · Needs Work`
           tone = 'warning'
           icon = 'warning'
-        } else if (approvedCount > 0 && (!builds || builds.state === 'SUCCESSFUL' || builds.state === 'NONE')) {
+        } else if (
+          approvedCount > 0 &&
+          (!builds || builds.state === 'SUCCESSFUL' || builds.state === 'NONE')
+        ) {
           text = `BB #${pr.id} · Approved (${approvedCount})`
           tone = 'success'
           icon = 'check'
@@ -409,7 +483,9 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
                 .findPullRequestForBranch(ctx.repo.projectKey, ctx.repo.repoSlug, ctx.branch)
                 .catch(() => null)
             : Promise.resolve(null),
-          client.listDashboardPullRequests({ state: 'OPEN', role: 'REVIEWER', limit: 25 }).catch(() => [])
+          client
+            .listDashboardPullRequests({ state: 'OPEN', role: 'REVIEWER', limit: 25 })
+            .catch(() => [])
         ])
 
         let activeBuilds: BitbucketBuild[] = []
@@ -506,12 +582,36 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
           )
         }
 
+        const jiraRaw = input.jiraBaseUrl !== undefined ? input.jiraBaseUrl.trim() : undefined
+        const normalizedJiraUrl = jiraRaw ? normalizeBaseUrl(jiraRaw) : ''
+        if (jiraRaw && !normalizedJiraUrl) {
+          throw toHostError(
+            new JiraError(
+              'Enter a valid http:// or https:// Jira Server URL.',
+              0,
+              'invalid_params'
+            )
+          )
+        }
+
         await orca.settings.set('baseUrl', normalizedUrl)
         if (input.defaultProject !== undefined) {
           await orca.settings.set('defaultProject', input.defaultProject.trim().toUpperCase())
         }
         if (input.defaultRepo !== undefined) {
           await orca.settings.set('defaultRepo', input.defaultRepo.trim())
+        }
+        if (input.jiraBaseUrl !== undefined) {
+          await orca.settings.set('jiraBaseUrl', normalizedJiraUrl)
+        }
+        if (input.jiraProjectKey !== undefined) {
+          await orca.settings.set('jiraProjectKey', input.jiraProjectKey.trim().toUpperCase())
+        }
+        if (input.specsProject !== undefined) {
+          await orca.settings.set('specsProject', input.specsProject.trim().toUpperCase())
+        }
+        if (input.specsRepo !== undefined) {
+          await orca.settings.set('specsRepo', input.specsRepo.trim())
         }
         if (input.defaultAgent !== undefined) {
           await orca.settings.set('defaultAgent', input.defaultAgent.trim() || 'claude')
@@ -530,20 +630,39 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
           await orca.secrets.set(TOKEN_SECRET_KEY, input.token.trim())
         }
 
+        if (input.clearJiraToken) {
+          await orca.secrets.delete(JIRA_TOKEN_SECRET_KEY)
+        } else if (input.jiraToken && input.jiraToken.trim()) {
+          await orca.secrets.set(JIRA_TOKEN_SECRET_KEY, input.jiraToken.trim())
+        }
+
         cachedClient = null
         cachedClientKey = ''
 
         const updated = await readConfig()
         let serverInfo = null
+        let jiraInfo: JiraServerInfo | null = null
         let error: string | null = null
 
-        if (input.testConnection && updated.configured) {
-          try {
-            const client = await getClient()
-            serverInfo = await client.testConnection()
-          } catch (err) {
-            error = err instanceof Error ? err.message : String(err)
+        if (input.testConnection) {
+          const errors: string[] = []
+          if (updated.configured) {
+            try {
+              const client = await getClient()
+              serverInfo = await client.testConnection()
+            } catch (err) {
+              errors.push(`Bitbucket: ${err instanceof Error ? err.message : String(err)}`)
+            }
           }
+          if (updated.jiraConfigured) {
+            try {
+              const jira = await getJiraClient()
+              jiraInfo = await jira.testConnection()
+            } catch (err) {
+              errors.push(`Jira: ${err instanceof Error ? err.message : String(err)}`)
+            }
+          }
+          if (errors.length > 0) error = errors.join(' | ')
         }
 
         await resetPollTimer()
@@ -552,6 +671,7 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
         return {
           config: publicConfig(updated),
           serverInfo,
+          jiraInfo,
           error
         }
       })
@@ -567,6 +687,22 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
           return {
             ok: false,
             serverInfo: null,
+            error: err instanceof Error ? err.message : String(err)
+          }
+        }
+      })
+    )
+
+    disposables.push(
+      orca.panels.handle('jira.test', async () => {
+        try {
+          const jira = await getJiraClient()
+          const jiraInfo = await jira.testConnection()
+          return { ok: true, jiraInfo, error: null }
+        } catch (err) {
+          return {
+            ok: false,
+            jiraInfo: null,
             error: err instanceof Error ? err.message : String(err)
           }
         }
@@ -627,7 +763,6 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
             })
           }
 
-          // Enrich the first 10 open PRs with build status summaries in parallel.
           const openSubset = prs.filter((p) => p.open && p.fromCommit).slice(0, 10)
           await Promise.all(
             openSubset.map(async (pr) => {
@@ -644,33 +779,40 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
     )
 
     disposables.push(
-      orca.panels.handle('pr.detail', async ({ projectKey, repoSlug, prId }): Promise<PrDetailPayload> => {
-        try {
-          const [client, cfg] = await Promise.all([getClient(), readConfig()])
-          const pr = await client.getPullRequest(projectKey, repoSlug, prId)
-          const [builds, comments, changes, mergeStatus, targets] = await Promise.all([
-            pr.fromCommit ? client.getCommitBuilds(projectKey, repoSlug, pr.fromCommit) : Promise.resolve([]),
-            client.getPullRequestComments(projectKey, repoSlug, prId),
-            client.getPullRequestChanges(projectKey, repoSlug, prId),
-            pr.open ? client.getMergeStatus(projectKey, repoSlug, prId).catch(() => null) : Promise.resolve(null),
-            findOrcaTargetsForPr(pr, cfg.baseUrl)
-          ])
-          const buildSummary = summarizeBuilds(builds)
-          pr.buildSummary = buildSummary
-          return {
-            pr,
-            builds,
-            buildSummary,
-            comments,
-            changes,
-            mergeStatus,
-            existingWorkspaceId: targets.existingWorkspaceId,
-            matchingProjectId: targets.matchingProjectId
+      orca.panels.handle(
+        'pr.detail',
+        async ({ projectKey, repoSlug, prId }): Promise<PrDetailPayload> => {
+          try {
+            const [client, cfg] = await Promise.all([getClient(), readConfig()])
+            const pr = await client.getPullRequest(projectKey, repoSlug, prId)
+            const [builds, comments, changes, mergeStatus, targets] = await Promise.all([
+              pr.fromCommit
+                ? client.getCommitBuilds(projectKey, repoSlug, pr.fromCommit)
+                : Promise.resolve([]),
+              client.getPullRequestComments(projectKey, repoSlug, prId),
+              client.getPullRequestChanges(projectKey, repoSlug, prId),
+              pr.open
+                ? client.getMergeStatus(projectKey, repoSlug, prId).catch(() => null)
+                : Promise.resolve(null),
+              findOrcaTargetsForPr(pr, cfg.baseUrl)
+            ])
+            const buildSummary = summarizeBuilds(builds)
+            pr.buildSummary = buildSummary
+            return {
+              pr,
+              builds,
+              buildSummary,
+              comments,
+              changes,
+              mergeStatus,
+              existingWorkspaceId: targets.existingWorkspaceId,
+              matchingProjectId: targets.matchingProjectId
+            }
+          } catch (err) {
+            throw toHostError(err)
           }
-        } catch (err) {
-          throw toHostError(err)
         }
-      })
+      )
     )
 
     disposables.push(
@@ -762,7 +904,9 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
           let prompt: string | undefined
           if (mode !== 'open') {
             const [builds, comments, changes] = await Promise.all([
-              pr.fromCommit ? client.getCommitBuilds(projectKey, repoSlug, pr.fromCommit) : Promise.resolve([]),
+              pr.fromCommit
+                ? client.getCommitBuilds(projectKey, repoSlug, pr.fromCommit)
+                : Promise.resolve([]),
               client.getPullRequestComments(projectKey, repoSlug, prId).catch(() => []),
               client.getPullRequestChanges(projectKey, repoSlug, prId).catch(() => [])
             ])
@@ -816,6 +960,183 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
               mode === 'open'
                 ? `Created worktree for PR #${pr.id} (${pr.fromBranch}).`
                 : `Created worktree and launched ${cfg.defaultAgent} for PR #${pr.id}.`
+          }
+        } catch (err) {
+          throw toHostError(err)
+        }
+      })
+    )
+
+    // --- Bots & Scheduled Automations Handlers ---
+
+    disposables.push(
+      orca.panels.handle('bots.list', async () => {
+        try {
+          const [cfg, autoRes, projRes, savedMap] = await Promise.all([
+            readConfig(),
+            orca.host.call('automation.list').catch(() => ({ automations: [], truncated: false })),
+            orca.host.call('project.list').catch(() => ({ projects: [], truncated: false })),
+            readBotAutomationMap()
+          ])
+
+          const stackCtx = toBotStackContext(cfg)
+          const byId = new Map(autoRes.automations.map((a) => [a.id, a]))
+
+          const items: BotCatalogItem[] = BOT_TEMPLATES.map((template) => {
+            const mappedId = savedMap[template.id]
+            const match =
+              (mappedId ? byId.get(mappedId) : undefined) ??
+              autoRes.automations.find(
+                (a) =>
+                  a.createdByThisPlugin &&
+                  a.name.toLowerCase() === `bitbucket: ${template.name.toLowerCase()}`
+              )
+
+            return {
+              template,
+              automation: match
+                ? {
+                    id: match.id,
+                    name: match.name,
+                    agent: match.agent,
+                    schedule: match.schedule,
+                    enabled: match.enabled,
+                    projectId: match.projectId,
+                    nextRunAt: match.nextRunAt,
+                    lastRunAt: match.lastRunAt
+                  }
+                : null,
+              soulMarkdown: buildBotSoulMarkdown(template.id, stackCtx)
+            }
+          })
+
+          const projects: OrcaProjectChoice[] = projRes.projects
+            .filter((p) => !p.hidden)
+            .map((p) => ({
+              id: p.id,
+              name: p.name,
+              hostId: p.hostId
+            }))
+
+          return { items, projects }
+        } catch (err) {
+          throw toHostError(err)
+        }
+      })
+    )
+
+    disposables.push(
+      orca.panels.handle('bots.createAutomation', async (input) => {
+        try {
+          const template = getBotTemplate(input.templateId)
+          if (!template) {
+            throw new BitbucketError(`Unknown bot template: ${input.templateId}`, 0, 'invalid_params')
+          }
+
+          const cfg = await readConfig()
+          const stackCtx = toBotStackContext(cfg)
+          const prompt = buildBotPrompt(template.id, stackCtx)
+          const schedule = (input.schedule ?? '').trim() || template.defaultSchedule
+          const agent = (input.agent ?? '').trim() || cfg.defaultAgent || 'claude'
+
+          let projectId = input.projectId?.trim() || undefined
+          let workspaceId: string | undefined
+          if (!projectId) {
+            const focused = await resolveActiveWorkspaceContext(cfg)
+            if (focused.workspaceId) workspaceId = focused.workspaceId
+          }
+
+          const created = await orca.host.call('automation.create', {
+            name: `Bitbucket: ${template.name}`,
+            prompt,
+            agent,
+            schedule,
+            enabled: input.enabled ?? true,
+            creationKey: `bitbucket-bot:${template.id}`,
+            ...(projectId ? { projectId } : workspaceId ? { workspaceId } : {})
+          })
+
+          const map = await readBotAutomationMap()
+          map[template.id] = created.automationId
+          await saveBotAutomationMap(map)
+
+          return {
+            automationId: created.automationId,
+            message: `Created Orca automation "Bitbucket: ${template.name}" (${schedule}).`
+          }
+        } catch (err) {
+          throw toHostError(err)
+        }
+      })
+    )
+
+    disposables.push(
+      orca.panels.handle('bots.toggleAutomation', async ({ automationId, enabled }) => {
+        try {
+          const res = await orca.host.call('automation.update', { automationId, enabled })
+          return {
+            updated: res.updated,
+            message: res.updated
+              ? enabled
+                ? 'Automation resumed.'
+                : 'Automation paused.'
+              : `Automation update skipped (${res.reason ?? 'cancelled'}).`
+          }
+        } catch (err) {
+          throw toHostError(err)
+        }
+      })
+    )
+
+    disposables.push(
+      orca.panels.handle('bots.deleteAutomation', async ({ automationId }) => {
+        try {
+          const res = await orca.host.call('automation.delete', { automationId })
+          if (res.deleted) {
+            const map = await readBotAutomationMap()
+            for (const [key, val] of Object.entries(map)) {
+              if (val === automationId) delete map[key]
+            }
+            await saveBotAutomationMap(map)
+          }
+          return {
+            deleted: res.deleted,
+            message: res.deleted
+              ? 'Automation removed.'
+              : `Automation delete skipped (${res.reason ?? 'cancelled'}).`
+          }
+        } catch (err) {
+          throw toHostError(err)
+        }
+      })
+    )
+
+    disposables.push(
+      orca.panels.handle('bots.runNow', async ({ templateId }) => {
+        try {
+          const template = getBotTemplate(templateId)
+          if (!template) {
+            throw new BitbucketError(`Unknown bot template: ${templateId}`, 0, 'invalid_params')
+          }
+          const cfg = await readConfig()
+          const ctx = await resolveActiveWorkspaceContext(cfg)
+          if (!ctx.workspaceId) {
+            throw new BitbucketError(
+              'Focus an Orca workspace/worktree first so the bot has a directory to run in.',
+              0,
+              'unavailable'
+            )
+          }
+          const prompt = buildBotPrompt(template.id, toBotStackContext(cfg))
+          const launched = await orca.host.call('agent.launch', {
+            workspaceId: ctx.workspaceId,
+            agent: cfg.defaultAgent || 'claude',
+            prompt
+          })
+          return {
+            workspaceId: ctx.workspaceId,
+            terminalId: launched.terminalId,
+            message: `Launched ${template.name} bot with ${cfg.defaultAgent || 'claude'}.`
           }
         } catch (err) {
           throw toHostError(err)

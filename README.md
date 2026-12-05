@@ -12,6 +12,7 @@ Self-hosted **Bitbucket Data Center / Server** connector for Orca, built with Or
   - Create new Pull Requests directly from your current branch with remote branch selection.
 - **Code Review & Merge**: Approve, mark **Needs Work**, unapprove, post top-level or threaded reply comments, and merge PRs (with two-step confirmation) directly from Orca.
 - **Worktree & Agent Workflows**: Open an existing Orca worktree or create a new worktree for any PR, and launch your configured agent (`claude`, `codex`, `antigravity`, `cursor`, etc.) pre-loaded with PR context to **Review PR** or **Fix CI / Feedback**.
+- **Stack-Tailored Bots & Automations (`Bots` tab + `bots/` templates)**: 7 semi-autonomous bot templates (**PR Review**, **Workspace Cleanup**, **On-Call Handoff**, **Docs Upkeep**, **Spec Drafting**, **Backlog Cleanup**, and **Hands Off**) tailored for self-hosted **Bitbucket Data Center**, self-hosted **Jira Data Center**, a **dedicated specs repo**, **Jenkins/Bamboo CI**, **TypeScript/JS (Node/React/Angular)**, and **Orca-only reporting**. One-click create/pause/remove as scheduled Orca Automations, run immediately, or export `SOUL.md` for Orca's native **Bots** tab. Includes a zero-dependency helper CLI (`scripts/bb-jira-cli.mjs`).
 - **Live Status Bar Indicator**: Polls your active worktree's PR & CI status and surfaces live state (`BB #42 · Approved`, `BB #42 · CI Failed`, `BB #42 · Building`, `BB · N to review`) in Orca's status bar.
 
 ## Installation in Orca

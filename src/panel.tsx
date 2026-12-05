@@ -5,8 +5,10 @@ import {
   Button,
   Callout,
   Code,
+  Collapsible,
   EmptyState,
   Field,
+  files,
   Heading,
   IconButton,
   Input,
@@ -39,7 +41,11 @@ import type {
   PullRequestState,
   ReviewStatus
 } from './bitbucket.ts'
+import type { BotTemplateId } from './bots.ts'
+import type { JiraServerInfo } from './jira.ts'
 import type {
+  BotCatalogItem,
+  OrcaProjectChoice,
   PluginConfigState,
   PrDetailPayload,
   PrListScope,
@@ -75,15 +81,28 @@ const replyToAtom = atom<{ id: number; author: string } | null>(null)
 
 const bannerAtom = atom<{ tone: Tone; text: string } | null>(null)
 
+// Bots & Automations state
+const botItemsAtom = atom<BotCatalogItem[]>([])
+const botProjectsAtom = atom<OrcaProjectChoice[]>([])
+const botTargetProjectAtom = atom<string>('botTargetProject', '__active__', { persist: 'plugin' })
+const botsLoadingAtom = atom<boolean>(false)
+const botsBusyAtom = atom<boolean>(false)
+
 // Settings form state
 const formBaseUrlAtom = atom<string>('')
 const formTokenAtom = atom<string>('')
 const formDefaultProjectAtom = atom<string>('')
 const formDefaultRepoAtom = atom<string>('')
+const formJiraBaseUrlAtom = atom<string>('')
+const formJiraTokenAtom = atom<string>('')
+const formJiraProjectAtom = atom<string>('')
+const formSpecsProjectAtom = atom<string>('')
+const formSpecsRepoAtom = atom<string>('')
 const formDefaultAgentAtom = atom<string>('claude')
 const formPollIntervalAtom = atom<string>('60')
 const settingsBusyAtom = atom<boolean>(false)
 const connectionInfoAtom = atom<BitbucketServerInfo | null>(null)
+const jiraInfoAtom = atom<JiraServerInfo | null>(null)
 
 // Create PR form state
 const createProjectAtom = atom<string>('')
@@ -179,6 +198,10 @@ function syncSettingsForm(cfg: PluginConfigState): void {
   set(formBaseUrlAtom, cfg.baseUrl)
   set(formDefaultProjectAtom, cfg.defaultProject)
   set(formDefaultRepoAtom, cfg.defaultRepo)
+  set(formJiraBaseUrlAtom, cfg.jiraBaseUrl)
+  set(formJiraProjectAtom, cfg.jiraProjectKey)
+  set(formSpecsProjectAtom, cfg.specsProject)
+  set(formSpecsRepoAtom, cfg.specsRepo)
   set(formDefaultAgentAtom, cfg.defaultAgent || 'claude')
   set(formPollIntervalAtom, String(cfg.pollIntervalSeconds))
 }
@@ -215,6 +238,19 @@ async function loadPullRequests(): Promise<void> {
   }
 }
 
+async function loadBots(): Promise<void> {
+  set(botsLoadingAtom, true)
+  try {
+    const res = await plugin.request('bots.list')
+    set(botItemsAtom, res.items)
+    set(botProjectsAtom, res.projects)
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+  } finally {
+    set(botsLoadingAtom, false)
+  }
+}
+
 async function refreshAll(): Promise<void> {
   set(bannerAtom, null)
   try {
@@ -223,6 +259,9 @@ async function refreshAll(): Promise<void> {
     syncCreateDefaults(status)
     if (status.configured) {
       await loadPullRequests()
+    }
+    if (read(activeTab) === 'bots') {
+      await loadBots()
     }
     const selected = read(selectedPrKeyAtom)
     if (selected) {
@@ -356,6 +395,83 @@ async function triggerWorktreeAction(
   }
 }
 
+async function createBotAutomation(templateId: BotTemplateId): Promise<void> {
+  set(botsBusyAtom, true)
+  set(bannerAtom, null)
+  try {
+    const targetProject = read(botTargetProjectAtom)
+    const res = await plugin.request('bots.createAutomation', {
+      templateId,
+      ...(targetProject && targetProject !== '__active__' ? { projectId: targetProject } : {})
+    })
+    set(bannerAtom, { tone: 'success', text: res.message })
+    await loadBots()
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+  } finally {
+    set(botsBusyAtom, false)
+  }
+}
+
+async function toggleBotAutomation(automationId: string, enabled: boolean): Promise<void> {
+  set(botsBusyAtom, true)
+  set(bannerAtom, null)
+  try {
+    const res = await plugin.request('bots.toggleAutomation', { automationId, enabled })
+    set(bannerAtom, { tone: res.updated ? 'success' : 'neutral', text: res.message })
+    await loadBots()
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+  } finally {
+    set(botsBusyAtom, false)
+  }
+}
+
+async function deleteBotAutomation(automationId: string): Promise<void> {
+  set(botsBusyAtom, true)
+  set(bannerAtom, null)
+  try {
+    const res = await plugin.request('bots.deleteAutomation', { automationId })
+    set(bannerAtom, { tone: res.deleted ? 'neutral' : 'warning', text: res.message })
+    await loadBots()
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+  } finally {
+    set(botsBusyAtom, false)
+  }
+}
+
+async function runBotNow(templateId: BotTemplateId): Promise<void> {
+  set(botsBusyAtom, true)
+  set(bannerAtom, null)
+  try {
+    const res = await plugin.request('bots.runNow', { templateId })
+    set(bannerAtom, { tone: 'success', text: res.message })
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+  } finally {
+    set(botsBusyAtom, false)
+  }
+}
+
+async function exportBotSoul(item: BotCatalogItem): Promise<void> {
+  try {
+    const res = await files.saveAs({
+      suggestedName: `${item.template.id}-SOUL.md`,
+      mimeType: 'text/markdown',
+      data: item.soulMarkdown
+    })
+    if (res.status === 'saved') {
+      set(bannerAtom, {
+        tone: 'success',
+        text: `Saved ${item.template.name} SOUL.md. Drop it into ~/.orca/bots/<bot>/SOUL.md to use in Orca's Bots tab.`
+      })
+    }
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+  }
+}
+
 async function loadBranchesForCreate(): Promise<void> {
   const projectKey = read(createProjectAtom).trim()
   const repoSlug = read(createRepoAtom).trim()
@@ -449,33 +565,51 @@ async function saveSettings(testConnection: boolean): Promise<void> {
   try {
     const pollNum = Number(read(formPollIntervalAtom))
     const tokenVal = read(formTokenAtom).trim()
+    const jiraTokenVal = read(formJiraTokenAtom).trim()
     const res = await plugin.request('config.save', {
       baseUrl: read(formBaseUrlAtom),
       ...(tokenVal ? { token: tokenVal } : {}),
       defaultProject: read(formDefaultProjectAtom),
       defaultRepo: read(formDefaultRepoAtom),
+      jiraBaseUrl: read(formJiraBaseUrlAtom),
+      ...(jiraTokenVal ? { jiraToken: jiraTokenVal } : {}),
+      jiraProjectKey: read(formJiraProjectAtom),
+      specsProject: read(formSpecsProjectAtom),
+      specsRepo: read(formSpecsRepoAtom),
       defaultAgent: read(formDefaultAgentAtom),
       pollIntervalSeconds: Number.isFinite(pollNum) ? pollNum : 60,
       testConnection
     })
     set(configAtom, res.config)
     set(formTokenAtom, '')
+    set(formJiraTokenAtom, '')
     syncSettingsForm(res.config)
     set(connectionInfoAtom, res.serverInfo)
+    set(jiraInfoAtom, res.jiraInfo)
 
     if (res.error) {
       set(bannerAtom, { tone: 'danger', text: res.error })
-    } else if (res.serverInfo) {
-      const userLabel = res.serverInfo.currentUser
-        ? ` as ${res.serverInfo.currentUser.displayName}`
-        : ''
+    } else if (res.serverInfo || res.jiraInfo) {
+      const parts: string[] = []
+      if (res.serverInfo) {
+        const userLabel = res.serverInfo.currentUser
+          ? ` as ${res.serverInfo.currentUser.displayName}`
+          : ''
+        parts.push(`Bitbucket ${res.serverInfo.version}${userLabel}`)
+      }
+      if (res.jiraInfo) {
+        const jiraUser = res.jiraInfo.currentUser
+          ? ` as ${res.jiraInfo.currentUser.displayName}`
+          : ''
+        parts.push(`Jira ${res.jiraInfo.version}${jiraUser}`)
+      }
       set(bannerAtom, {
         tone: 'success',
-        text: `Connected to ${res.serverInfo.displayName} ${res.serverInfo.version}${userLabel}.`
+        text: `Connected: ${parts.join(' · ')}.`
       })
       void loadPullRequests()
     } else {
-      set(bannerAtom, { tone: 'success', text: 'Bitbucket settings saved.' })
+      set(bannerAtom, { tone: 'success', text: 'Settings saved.' })
     }
   } catch (err) {
     set(bannerAtom, { tone: 'danger', text: errorText(err) })
@@ -494,7 +628,25 @@ async function clearSavedToken(): Promise<void> {
     })
     set(configAtom, res.config)
     set(connectionInfoAtom, null)
-    set(bannerAtom, { tone: 'neutral', text: 'Saved HTTP Access Token cleared.' })
+    set(bannerAtom, { tone: 'neutral', text: 'Saved Bitbucket HTTP Access Token cleared.' })
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+  } finally {
+    set(settingsBusyAtom, false)
+  }
+}
+
+async function clearSavedJiraToken(): Promise<void> {
+  set(settingsBusyAtom, true)
+  set(bannerAtom, null)
+  try {
+    const res = await plugin.request('config.save', {
+      baseUrl: read(formBaseUrlAtom),
+      clearJiraToken: true
+    })
+    set(configAtom, res.config)
+    set(jiraInfoAtom, null)
+    set(bannerAtom, { tone: 'neutral', text: 'Saved Jira Personal Access Token cleared.' })
   } catch (err) {
     set(bannerAtom, { tone: 'danger', text: errorText(err) })
   } finally {
@@ -518,7 +670,32 @@ async function runConnectionTest(): Promise<void> {
       })
     } else {
       set(connectionInfoAtom, null)
-      set(bannerAtom, { tone: 'danger', text: res.error ?? 'Connection test failed.' })
+      set(bannerAtom, { tone: 'danger', text: res.error ?? 'Bitbucket connection test failed.' })
+    }
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+  } finally {
+    set(settingsBusyAtom, false)
+  }
+}
+
+async function runJiraTest(): Promise<void> {
+  set(settingsBusyAtom, true)
+  set(bannerAtom, null)
+  try {
+    const res = await plugin.request('jira.test')
+    if (res.ok && res.jiraInfo) {
+      set(jiraInfoAtom, res.jiraInfo)
+      const userLabel = res.jiraInfo.currentUser
+        ? ` as ${res.jiraInfo.currentUser.displayName}`
+        : ''
+      set(bannerAtom, {
+        tone: 'success',
+        text: `Connected to ${res.jiraInfo.serverTitle} ${res.jiraInfo.version}${userLabel}.`
+      })
+    } else {
+      set(jiraInfoAtom, null)
+      set(bannerAtom, { tone: 'danger', text: res.error ?? 'Jira connection test failed.' })
     }
   } catch (err) {
     set(bannerAtom, { tone: 'danger', text: errorText(err) })
@@ -556,6 +733,9 @@ export function setup(ctx: PanelContext): void {
       syncCreateDefaults(status)
       if (cfg.configured) {
         await loadPullRequests()
+      }
+      if (read(activeTab) === 'bots') {
+        await loadBots()
       }
     } catch (err) {
       set(bannerAtom, { tone: 'danger', text: errorText(err) })
@@ -982,7 +1162,13 @@ function PrInspectorView() {
               ) : (
                 <Stack gap="xs">
                   {detail.changes.map((file) => (
-                    <Box key={`${file.type}:${file.path}`} border radius="sm" padding="xs" background="card">
+                    <Box
+                      key={`${file.type}:${file.path}`}
+                      border
+                      radius="sm"
+                      padding="xs"
+                      background="card"
+                    >
                       <Row gap="xs" align="center" wrap>
                         <Badge tone={fileChangeTone(file.type)}>{file.type}</Badge>
                         <Code>{file.path}</Code>
@@ -1241,7 +1427,9 @@ function PullRequestsTab() {
                       <Badge tone="success">{approvedCount} Approved</Badge>
                     ) : null}
                   </Row>
-                  {pr.updatedDate ? <RelativeTime at={pr.updatedDate} format="short" muted /> : null}
+                  {pr.updatedDate ? (
+                    <RelativeTime at={pr.updatedDate} format="short" muted />
+                  ) : null}
                 </Row>
 
                 <Text size="sm" weight="semibold">
@@ -1281,6 +1469,182 @@ function PullRequestsTab() {
                       onPress={() => openUrl(pr.url)}
                     />
                   ) : null}
+                </Row>
+              </Box>
+            )
+          })}
+        </Stack>
+      )}
+    </Stack>
+  )
+}
+
+function BotsTab() {
+  const cfg = read(configAtom)
+  const items = read(botItemsAtom)
+  const projects = read(botProjectsAtom)
+  const targetProject = read(botTargetProjectAtom)
+  const loading = read(botsLoadingAtom)
+  const busy = read(botsBusyAtom)
+
+  const projectOptions = [
+    { value: '__active__', label: 'Active worktree' },
+    ...projects.map((p) => ({ value: p.id, label: p.name }))
+  ]
+
+  return (
+    <Stack gap="sm">
+      <Callout tone="neutral" title="Stack-Tailored Bots (Semi-Autonomous)">
+        Bitbucket DC · Jira DC · Specs Repo · Jenkins/Bamboo · TS/JS · Orca-only reports. Create
+        scheduled Orca Automations, run on demand, or export SOUL.md for Orca&apos;s Bots tab.
+      </Callout>
+
+      <Row gap="xs" align="end">
+        <Box grow>
+          <Field label="Target Project for New Automations">
+            <Select
+              label="Target Project for New Automations"
+              labelHidden
+              value={targetProject}
+              options={projectOptions}
+              onChange={(v) => set(botTargetProjectAtom, v)}
+            />
+          </Field>
+        </Box>
+        <IconButton
+          icon="refresh"
+          label="Refresh bots"
+          size="sm"
+          variant="outline"
+          disabled={loading}
+          onPress={loadBots}
+        />
+      </Row>
+
+      {loading && items.length === 0 ? (
+        <Stack gap="xs">
+          <Skeleton shape="block" label="Loading bot templates" />
+          <Skeleton shape="block" label="Loading bot templates" />
+        </Stack>
+      ) : (
+        <Stack gap="xs">
+          {items.map((item) => {
+            const { template, automation } = item
+            const missingJira = template.requiresJira && cfg && !cfg.jiraConfigured
+            const missingSpecs =
+              template.requiresSpecsRepo && cfg && !(cfg.specsProject && cfg.specsRepo)
+
+            return (
+              <Box
+                key={template.id}
+                border
+                radius="md"
+                padding="sm"
+                gap="xs"
+                background="card"
+              >
+                <Row justify="between" align="center" gap="xs">
+                  <Row gap="xs" align="center" wrap>
+                    <Text size="sm" weight="semibold">
+                      {template.name}
+                    </Text>
+                    <Badge tone="neutral">{template.category}</Badge>
+                    {automation ? (
+                      <Badge tone={automation.enabled ? 'success' : 'warning'}>
+                        {automation.enabled ? 'Scheduled' : 'Paused'}
+                      </Badge>
+                    ) : null}
+                  </Row>
+                  <Code>{automation?.schedule ?? template.defaultSchedule}</Code>
+                </Row>
+
+                <Text size="xs" muted>
+                  {template.summary}
+                </Text>
+
+                {missingJira || missingSpecs ? (
+                  <Row gap="xs" wrap>
+                    {missingJira ? <Badge tone="warning">Configure Jira in Settings</Badge> : null}
+                    {missingSpecs ? (
+                      <Badge tone="warning">Configure Specs Repo in Settings</Badge>
+                    ) : null}
+                  </Row>
+                ) : null}
+
+                <Collapsible title="Policy & Guardrails">
+                  <Stack gap="xs">
+                    <Text size="xs" weight="semibold">
+                      Allowed:
+                    </Text>
+                    {template.allowedActions.map((line) => (
+                      <Text key={line} size="xs" muted>
+                        • {line}
+                      </Text>
+                    ))}
+                    <Text size="xs" weight="semibold">
+                      Never:
+                    </Text>
+                    {template.guardrails.map((line) => (
+                      <Text key={line} size="xs" muted>
+                        • {line}
+                      </Text>
+                    ))}
+                  </Stack>
+                </Collapsible>
+
+                <Row gap="xs" wrap>
+                  {!automation ? (
+                    <Button
+                      size="xs"
+                      variant="solid"
+                      tone="accent"
+                      icon="add"
+                      disabled={busy}
+                      onPress={() => createBotAutomation(template.id)}
+                    >
+                      Create Automation
+                    </Button>
+                  ) : (
+                    <>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        icon={automation.enabled ? 'pause' : 'play'}
+                        disabled={busy}
+                        onPress={() => toggleBotAutomation(automation.id, !automation.enabled)}
+                      >
+                        {automation.enabled ? 'Pause' : 'Resume'}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        tone="danger"
+                        icon="delete"
+                        disabled={busy}
+                        onPress={() => deleteBotAutomation(automation.id)}
+                      >
+                        Remove
+                      </Button>
+                    </>
+                  )}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    icon="play"
+                    disabled={busy}
+                    onPress={() => runBotNow(template.id)}
+                  >
+                    Run Now
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    icon="download"
+                    disabled={busy}
+                    onPress={() => exportBotSoul(item)}
+                  >
+                    Export SOUL.md
+                  </Button>
                 </Row>
               </Box>
             )
@@ -1430,13 +1794,7 @@ function CreatePrTab() {
         />
       </Field>
 
-      <Button
-        variant="solid"
-        tone="accent"
-        icon="add"
-        disabled={busy}
-        onPress={submitCreatePr}
-      >
+      <Button variant="solid" tone="accent" icon="add" disabled={busy} onPress={submitCreatePr}>
         Create Pull Request
       </Button>
     </Stack>
@@ -1449,13 +1807,21 @@ function SettingsTab() {
   const token = read(formTokenAtom)
   const defaultProject = read(formDefaultProjectAtom)
   const defaultRepo = read(formDefaultRepoAtom)
+  const jiraBaseUrl = read(formJiraBaseUrlAtom)
+  const jiraToken = read(formJiraTokenAtom)
+  const jiraProject = read(formJiraProjectAtom)
+  const specsProject = read(formSpecsProjectAtom)
+  const specsRepo = read(formSpecsRepoAtom)
   const defaultAgent = read(formDefaultAgentAtom)
   const pollInterval = read(formPollIntervalAtom)
   const busy = read(settingsBusyAtom)
   const info = read(connectionInfoAtom)
+  const jiraInfo = read(jiraInfoAtom)
 
   return (
     <Stack gap="sm">
+      <Heading level={3}>Bitbucket Data Center</Heading>
+
       <Field
         label="Bitbucket Server URL"
         description="Base URL of your self-hosted Bitbucket Data Center / Server (e.g. https://bitbucket.company.com)."
@@ -1499,8 +1865,6 @@ function SettingsTab() {
         </Stack>
       </Field>
 
-      <Separator />
-
       <Row gap="xs">
         <Box grow>
           <Field label="Default Project Key" description="Optional fallback">
@@ -1526,9 +1890,96 @@ function SettingsTab() {
         </Box>
       </Row>
 
+      <Separator />
+      <Heading level={3}>Jira Data Center & Specs Repo (Bots)</Heading>
+
+      <Field
+        label="Jira Server URL"
+        description="Self-hosted Jira Data Center / Server URL for On-Call Handoff, Spec Drafting, Backlog Cleanup, and Hands Off bots."
+      >
+        <Input
+          label="Jira Server URL"
+          labelHidden
+          value={jiraBaseUrl}
+          placeholder="https://jira.company.com"
+          onChange={(v) => set(formJiraBaseUrlAtom, v)}
+        />
+      </Field>
+
+      <Field
+        label="Jira Personal Access Token"
+        description="Stored encrypted in your OS keyring (Jira Profile → Personal Access Tokens)."
+      >
+        <Stack gap="xs">
+          <Input
+            label="Jira Personal Access Token"
+            labelHidden
+            type="password"
+            value={jiraToken}
+            placeholder={
+              cfg?.hasJiraToken
+                ? 'Jira token saved (enter a new token to replace)'
+                : 'Paste Jira Personal Access Token'
+            }
+            onChange={(v) => set(formJiraTokenAtom, v)}
+          />
+          {cfg?.hasJiraToken ? (
+            <Row justify="between" align="center">
+              <Badge tone="success">Jira token saved</Badge>
+              <Button
+                size="xs"
+                variant="ghost"
+                tone="danger"
+                disabled={busy}
+                onPress={clearSavedJiraToken}
+              >
+                Clear Jira Token
+              </Button>
+            </Row>
+          ) : null}
+        </Stack>
+      </Field>
+
+      <Field label="Default Jira Project Key">
+        <Input
+          label="Default Jira Project Key"
+          labelHidden
+          value={jiraProject}
+          placeholder="ENG"
+          onChange={(v) => set(formJiraProjectAtom, v)}
+        />
+      </Field>
+
+      <Row gap="xs">
+        <Box grow>
+          <Field label="Specs Repo Project" description="Dedicated specs repo">
+            <Input
+              label="Specs Repo Project"
+              labelHidden
+              value={specsProject}
+              placeholder="ARCH"
+              onChange={(v) => set(formSpecsProjectAtom, v)}
+            />
+          </Field>
+        </Box>
+        <Box grow>
+          <Field label="Specs Repo Slug" description="Dedicated specs repo">
+            <Input
+              label="Specs Repo Slug"
+              labelHidden
+              value={specsRepo}
+              placeholder="engineering-specs"
+              onChange={(v) => set(formSpecsRepoAtom, v)}
+            />
+          </Field>
+        </Box>
+      </Row>
+
+      <Separator />
+
       <Field
         label="Default Agent"
-        description="Used when launching Review or Fix CI / Feedback workflows from a PR."
+        description="Used for PR workflows and scheduled bot automations."
       >
         <Select
           label="Default Agent"
@@ -1553,12 +2004,7 @@ function SettingsTab() {
       </Field>
 
       <Row gap="xs" wrap>
-        <Button
-          variant="solid"
-          tone="accent"
-          disabled={busy}
-          onPress={() => saveSettings(true)}
-        >
+        <Button variant="solid" tone="accent" disabled={busy} onPress={() => saveSettings(true)}>
           Save & Test Connection
         </Button>
         <Button
@@ -1566,7 +2012,14 @@ function SettingsTab() {
           disabled={busy || !cfg?.configured}
           onPress={runConnectionTest}
         >
-          Test Connection
+          Test Bitbucket
+        </Button>
+        <Button
+          variant="outline"
+          disabled={busy || !cfg?.jiraConfigured}
+          onPress={runJiraTest}
+        >
+          Test Jira
         </Button>
       </Row>
 
@@ -1576,6 +2029,13 @@ function SettingsTab() {
           {info.currentUser
             ? ` · Signed in as ${info.currentUser.displayName} (@${info.currentUser.slug})`
             : ''}
+        </Callout>
+      ) : null}
+
+      {jiraInfo ? (
+        <Callout tone="success" title={jiraInfo.serverTitle}>
+          Version {jiraInfo.version}
+          {jiraInfo.currentUser ? ` · Signed in as ${jiraInfo.currentUser.displayName}` : ''}
         </Callout>
       ) : null}
     </Stack>
@@ -1645,13 +2105,18 @@ export default function Panel() {
             set(activeTab, next)
             if (next === 'create') {
               void loadBranchesForCreate()
+            } else if (next === 'bots') {
+              void loadBots()
             }
           }}
         >
-          <Tab value="prs" label="Pull Requests" icon="branch">
+          <Tab value="prs" label="PRs" icon="branch">
             <PullRequestsTab />
           </Tab>
-          <Tab value="create" label="Create PR" icon="add">
+          <Tab value="bots" label="Bots" icon="bot">
+            <BotsTab />
+          </Tab>
+          <Tab value="create" label="Create" icon="add">
             <CreatePrTab />
           </Tab>
           <Tab value="settings" label="Settings" icon="settings">

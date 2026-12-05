@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "bitbucket-connector",
   "name": "Bitbucket",
-  "version": "0.1.0",
-  "description": "Self-hosted Bitbucket Data Center / Server connector for Orca: Pull Requests, CI builds, code review, status bar, and worktree/agent workflows.",
+  "version": "0.2.0",
+  "description": "Self-hosted Bitbucket Data Center / Server connector for Orca: Pull Requests, CI builds, code review, status bar, worktree/agent workflows, and Jira/Specs bot automations.",
   "repository": "https://github.com/latte101/orca-bb-connector",
   "license": "MIT",
   "engines": {
@@ -69,11 +69,39 @@
         "description": "Optional fallback Bitbucket repository slug."
       },
       {
+        "key": "jiraBaseUrl",
+        "type": "string",
+        "default": "",
+        "title": "Jira Server URL",
+        "description": "Base URL of your self-hosted Jira Data Center / Server instance (used by On-Call Handoff, Spec Drafting, Backlog Cleanup, and Hands Off bots)."
+      },
+      {
+        "key": "jiraProjectKey",
+        "type": "string",
+        "default": "",
+        "title": "Default Jira Project Key",
+        "description": "Default Jira project key (e.g. ENG) for bot templates."
+      },
+      {
+        "key": "specsProject",
+        "type": "string",
+        "default": "",
+        "title": "Specs Repo Bitbucket Project",
+        "description": "Bitbucket project key for your dedicated specs repository."
+      },
+      {
+        "key": "specsRepo",
+        "type": "string",
+        "default": "",
+        "title": "Specs Repo Slug",
+        "description": "Bitbucket repository slug for your dedicated specs repository."
+      },
+      {
         "key": "defaultAgent",
         "type": "string",
         "default": "claude",
         "title": "Default Agent",
-        "description": "Agent CLI launched for PR review and feedback workflows."
+        "description": "Agent CLI launched for PR workflows and scheduled bot automations."
       },
       {
         "key": "pollIntervalSeconds",
@@ -92,6 +120,8 @@
     { "kind": "workspace:write" },
     { "kind": "workspace:create" },
     { "kind": "agent:launch" },
+    { "kind": "automation:read" },
+    { "kind": "automation:write" },
     { "kind": "notifications:show" }
   ]
 }

@@ -364,3 +364,164 @@ test('worker creates a new worktree and launches agent when PR has no local work
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
+
+test('worker lists 7 bots, creates/toggles/deletes Orca automations, and runs bot now', async () => {
+  const automations: {
+    id: string
+    name: string
+    agent: string
+    prompt: string
+    promptTruncated: boolean
+    projectId: string | null
+    hostId: string | null
+    workspaceId: string | null
+    workspaceMode: 'existing' | 'new-per-run'
+    schedule: string | null
+    timezone: string
+    enabled: boolean
+    nextRunAt: number | null
+    lastRunAt: number | null
+    createdByThisPlugin: boolean
+  }[] = []
+
+  const host = mockHost({
+    settings: {
+      baseUrl: 'https://bb.local',
+      jiraBaseUrl: 'https://jira.local',
+      jiraProjectKey: 'ENG',
+      specsProject: 'ARCH',
+      specsRepo: 'specs',
+      defaultAgent: 'claude',
+      pollIntervalSeconds: 0
+    },
+    secrets: {
+      'bitbucket.httpAccessToken': 'bb-pat',
+      'jira.personalAccessToken': 'jira-pat'
+    },
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'ws-main',
+        branch: 'main',
+        displayName: 'main',
+        terminals: []
+      },
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'ws-main',
+            kind: 'worktree',
+            name: 'main',
+            project: 'web-app',
+            projectId: 'proj-web',
+            path: '/repos/web-app',
+            branch: 'main',
+            hostId: 'local'
+          }
+        ],
+        truncated: false
+      },
+      'project.list': {
+        projects: [
+          {
+            id: 'proj-web',
+            name: 'web-app',
+            kind: 'git',
+            hostId: 'local',
+            path: '/repos/web-app'
+          }
+        ],
+        truncated: false
+      },
+      'automation.list': () => ({ automations, truncated: false }),
+      'automation.create': (params: {
+        name: string
+        prompt: string
+        agent: string
+        projectId?: string
+        workspaceId?: string
+        schedule: string
+        enabled?: boolean
+      }) => {
+        const id = `auto-${automations.length + 1}`
+        automations.push({
+          id,
+          name: params.name,
+          agent: params.agent,
+          prompt: params.prompt,
+          promptTruncated: false,
+          projectId: params.projectId ?? null,
+          hostId: 'local',
+          workspaceId: params.workspaceId ?? null,
+          workspaceMode: params.projectId ? 'new-per-run' : 'existing',
+          schedule: params.schedule,
+          timezone: 'UTC',
+          enabled: params.enabled ?? true,
+          nextRunAt: null,
+          lastRunAt: null,
+          createdByThisPlugin: true
+        })
+        return { automationId: id }
+      },
+      'automation.update': (params: { automationId: string; enabled?: boolean }) => {
+        const match = automations.find((a) => a.id === params.automationId)
+        if (match && params.enabled !== undefined) match.enabled = params.enabled
+        return { updated: Boolean(match) }
+      },
+      'automation.delete': (params: { automationId: string }) => {
+        const idx = automations.findIndex((a) => a.id === params.automationId)
+        if (idx >= 0) automations.splice(idx, 1)
+        return { deleted: idx >= 0 }
+      },
+      'agent.launch': { terminalId: 'term-bot-1' },
+      'statusBar.update': { ok: true }
+    }
+  })
+
+  const mockFetch: FetchLike = async () => jsonResponse({ values: [] })
+
+  const worker = await mountWorker(
+    {
+      default: createBitbucketWorker({
+        fetchImpl: mockFetch,
+        detectGitRemoteImpl: async () => null,
+        enablePolling: false
+      })
+    },
+    { host }
+  )
+
+  const initial = await worker.request('bots.list')
+  assert.equal(initial.items.length, 7)
+  assert.equal(initial.projects.length, 1)
+
+  const created = await worker.request('bots.createAutomation', {
+    templateId: 'spec-drafting',
+    projectId: 'proj-web'
+  })
+  assert.equal(created.automationId, 'auto-1')
+
+  const afterCreate = await worker.request('bots.list')
+  const specBot = afterCreate.items.find((i) => i.template.id === 'spec-drafting')
+  assert.equal(specBot?.automation?.id, 'auto-1')
+  assert.equal(specBot?.automation?.enabled, true)
+
+  await worker.request('bots.toggleAutomation', { automationId: 'auto-1', enabled: false })
+  const afterPause = await worker.request('bots.list')
+  assert.equal(
+    afterPause.items.find((i) => i.template.id === 'spec-drafting')?.automation?.enabled,
+    false
+  )
+
+  const ran = await worker.request('bots.runNow', { templateId: 'hands-off' })
+  assert.equal(ran.terminalId, 'term-bot-1')
+
+  await worker.request('bots.deleteAutomation', { automationId: 'auto-1' })
+  const afterDelete = await worker.request('bots.list')
+  assert.equal(
+    afterDelete.items.find((i) => i.template.id === 'spec-drafting')?.automation,
+    null
+  )
+
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})

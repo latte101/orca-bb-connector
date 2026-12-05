@@ -42,9 +42,15 @@ test('shows setup prompt when unconfigured and lets user configure Bitbucket', a
     hasToken: false,
     defaultProject: '',
     defaultRepo: '',
+    jiraBaseUrl: '',
+    hasJiraToken: false,
+    jiraProjectKey: '',
+    specsProject: '',
+    specsRepo: '',
     defaultAgent: 'claude',
     pollIntervalSeconds: 60,
-    configured: false
+    configured: false,
+    jiraConfigured: false
   }
 
   const host = mockHost({
@@ -69,9 +75,15 @@ test('shows setup prompt when unconfigured and lets user configure Bitbucket', a
           hasToken: Boolean(input.token),
           defaultProject: input.defaultProject ?? '',
           defaultRepo: input.defaultRepo ?? '',
+          jiraBaseUrl: input.jiraBaseUrl ?? '',
+          hasJiraToken: Boolean(input.jiraToken),
+          jiraProjectKey: input.jiraProjectKey ?? '',
+          specsProject: input.specsProject ?? '',
+          specsRepo: input.specsRepo ?? '',
           defaultAgent: input.defaultAgent ?? 'claude',
           pollIntervalSeconds: input.pollIntervalSeconds ?? 60,
-          configured: Boolean(input.baseUrl && input.token)
+          configured: Boolean(input.baseUrl && input.token),
+          jiraConfigured: Boolean(input.jiraBaseUrl && input.jiraToken)
         }
         return {
           config: savedConfig,
@@ -80,6 +92,7 @@ test('shows setup prompt when unconfigured and lets user configure Bitbucket', a
             displayName: 'Bitbucket Data Center',
             currentUser: { slug: 'bob', name: 'bob', displayName: 'Bob' }
           },
+          jiraInfo: null,
           error: null
         }
       },
@@ -95,7 +108,7 @@ test('shows setup prompt when unconfigured and lets user configure Bitbucket', a
   await view.type({ label: 'HTTP Access Token' }, 'my-pat-token', { replace: true })
   await view.press({ text: 'Save & Test Connection' })
 
-  assert.ok(view.find({ text: /Connected to Bitbucket Data Center 8\.19\.1/ }))
+  assert.ok(view.find({ text: /Connected: Bitbucket 8\.19\.1/ }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])
@@ -131,9 +144,15 @@ test('lists PRs, opens PR inspector, approves PR, and posts a comment', async ()
         hasToken: true,
         defaultProject: 'CORE',
         defaultRepo: 'orca-plugin',
+        jiraBaseUrl: 'https://jira.internal',
+        hasJiraToken: true,
+        jiraProjectKey: 'ENG',
+        specsProject: 'ARCH',
+        specsRepo: 'specs',
         defaultAgent: 'claude',
         pollIntervalSeconds: 60,
-        configured: true
+        configured: true,
+        jiraConfigured: true
       }),
       'workspace.status': () => ({
         configured: true,
@@ -223,9 +242,15 @@ test('creates a pull request from the Create PR tab and opens it in inspector', 
         hasToken: true,
         defaultProject: 'CORE',
         defaultRepo: 'orca-plugin',
+        jiraBaseUrl: 'https://jira.internal',
+        hasJiraToken: true,
+        jiraProjectKey: 'ENG',
+        specsProject: 'ARCH',
+        specsRepo: 'specs',
         defaultAgent: 'claude',
         pollIntervalSeconds: 60,
-        configured: true
+        configured: true,
+        jiraConfigured: true
       }),
       'workspace.status': () => ({
         configured: true,
@@ -279,6 +304,96 @@ test('creates a pull request from the Create PR tab and opens it in inspector', 
 
   assert.ok(view.find({ text: /Created PR #91/ }))
   assert.ok(view.find({ text: 'Implement Bitbucket PR creator' }))
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('renders Bots tab with 7 stack-tailored templates and creates an Orca automation', async () => {
+  let created = false
+  const host = mockHost({
+    requests: {
+      'config.get': () => ({
+        baseUrl: 'https://bb.internal',
+        hasToken: true,
+        defaultProject: 'CORE',
+        defaultRepo: 'orca-plugin',
+        jiraBaseUrl: 'https://jira.internal',
+        hasJiraToken: true,
+        jiraProjectKey: 'ENG',
+        specsProject: 'ARCH',
+        specsRepo: 'specs',
+        defaultAgent: 'claude',
+        pollIntervalSeconds: 60,
+        configured: true,
+        jiraConfigured: true
+      }),
+      'workspace.status': () => ({
+        configured: true,
+        workspaceId: 'ws-1',
+        workspaceName: 'main',
+        branch: 'main',
+        repo: { projectKey: 'CORE', repoSlug: 'orca-plugin', source: 'git-remote' },
+        activePr: null,
+        activeBuilds: [],
+        buildSummary: null,
+        pendingReviewCount: 0,
+        error: null,
+        updatedAt: 1700000400000
+      }),
+      'pr.list': () => ({ prs: [], resolvedRepo: null }),
+      'bots.list': () => ({
+        projects: [{ id: 'proj-1', name: 'orca-plugin', hostId: 'local' }],
+        items: [
+          {
+            template: {
+              id: 'pr-review',
+              name: 'PR Review',
+              orcaBotTemplate: 'pr-review',
+              category: 'Code & PRs',
+              summary: 'Reviews Bitbucket PRs.',
+              defaultSchedule: '0 */2 * * 1-5',
+              scheduleLabel: 'Every 2h',
+              allowedActions: ['Post PR comments'],
+              guardrails: ['Never auto-merge'],
+              requiresJira: false,
+              requiresSpecsRepo: false
+            },
+            automation: created
+              ? {
+                  id: 'auto-1',
+                  name: 'Bitbucket: PR Review',
+                  agent: 'claude',
+                  schedule: '0 */2 * * 1-5',
+                  enabled: true,
+                  projectId: 'proj-1',
+                  nextRunAt: null,
+                  lastRunAt: null
+                }
+              : null,
+            soulMarkdown: '# PR Review\n'
+          }
+        ]
+      }),
+      'bots.createAutomation': () => {
+        created = true
+        return {
+          automationId: 'auto-1',
+          message: 'Created Orca automation "Bitbucket: PR Review".'
+        }
+      }
+    }
+  })
+
+  const view = await mount(panel, { host })
+  await view.select({ label: 'Bitbucket Connector Views' }, 'bots')
+  assert.ok(view.find({ text: 'PR Review' }))
+
+  await view.press({ text: 'Create Automation' })
+  assert.ok(view.find({ text: /Created Orca automation "Bitbucket: PR Review"/ }))
+  assert.ok(view.find({ text: 'Scheduled' }))
+
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])
