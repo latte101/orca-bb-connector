@@ -25,6 +25,7 @@ export type PluginConfigState = {
   specsRepo: string
   defaultAgent: string
   pollIntervalSeconds: number
+  shareCredentialsWithAgents: boolean
   configured: boolean
   jiraConfigured: boolean
 }
@@ -107,6 +108,7 @@ declare module 'orca' {
         specsRepo?: string
         defaultAgent?: string
         pollIntervalSeconds?: number
+        shareCredentialsWithAgents?: boolean
         testConnection?: boolean
       }
       output: {

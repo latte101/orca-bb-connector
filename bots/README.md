@@ -9,6 +9,17 @@ These 7 bot templates are tailored for:
 - **Reporting**: Orca only (bot chats, automation logs, local reports)
 - **Safety Policy (Semi-Autonomous)**: Bots may post PR review comments, open draft/feature PRs, and add Jira comments/labels, but **never** auto-merge PRs, push directly to `main`, delete remote branches, or close/delete Jira tickets.
 
+## How Bots Talk to Bitbucket & Jira (Out of the Box)
+
+The Orca Bitbucket Connector plugin (`v0.3.0+`) ships a built-in **`bitbucket-jira` MCP server** (`scripts/bb-jira-mcp.mjs`) via `contributes.mcpServers`, plus an `agent.launch.before` hook that passes your saved Bitbucket & Jira URLs/tokens from **Bitbucket → Settings** into launched Orca agents and bots (controlled by the **Share Bitbucket & Jira credentials with Orca Agents & Bots** toggle).
+
+That means **any bot created with these `SOUL.md` files** (whether in Orca's native **Bots** tab or as an Orca Automation) automatically gets native Bitbucket DC & Jira DC MCP tools from any directory:
+
+- **Bitbucket**: `bitbucket_list_prs`, `bitbucket_get_pr`, `bitbucket_get_pr_changes`, `bitbucket_get_commit_builds`, `bitbucket_add_pr_comment`, `bitbucket_set_pr_review`, `bitbucket_create_pr`
+- **Jira**: `jira_search_issues`, `jira_get_issue`, `jira_add_comment`, `jira_add_labels`
+
+*(Merge, remote branch deletion, and Jira close/delete tools are intentionally omitted to enforce semi-autonomous safety at the tool boundary.)*
+
 ## Included Bots
 
 | Bot | Template File | Default Schedule | Purpose |
@@ -21,16 +32,9 @@ These 7 bot templates are tailored for:
 | **Backlog Cleanup** | `bots/backlog-cleanup/SOUL.md` | Mondays 09:00 | Triages stale/duplicate/merged-PR Jira backlog tickets |
 | **Hands Off** | `bots/hands-off/SOUL.md` | Every 3h (weekdays) | Implements `orca-ready` Jira tickets end-to-end up to PR creation |
 
-## Two Ways to Use Them in Orca
+## Using Them in Orca's Native **Bots** Tab
 
-### 1. One-Click via the Bitbucket Connector Plugin (**Bots** tab)
-Open the **Bitbucket** panel in Orca's right sidebar → **Bots** tab:
-- Click **Create Automation** on any bot to register it as a scheduled Orca Automation (appears in Orca's **Automations** page, pre-filled with your Bitbucket URL, Jira URL, Jira Project Key, and Specs Repo from Settings).
-- Click **Run Now** to launch the bot immediately in your active worktree.
-- Click **Save SOUL.md** to export a customized `SOUL.md` ready for Orca's native **Bots** tab.
-
-### 2. Inside Orca's Native **Bots** Tab
-Orca's native Bots tab does not currently let third-party plugins inject custom bot cards directly, so to run any of these as a chat-based Orca Bot:
-1. Open Orca's **Bots** tab and create a new bot (pick the matching built-in template or custom bot).
-2. Replace `~/.orca/bots/<bot-name>/SOUL.md` with the matching file from `bots/<id>/SOUL.md` (or the personalized file exported from the Bitbucket panel's **Bots** tab).
-3. Export `BITBUCKET_URL`, `BITBUCKET_TOKEN`, `JIRA_URL`, and `JIRA_TOKEN` in your shell environment so the bot can call `node scripts/bb-jira-cli.mjs`.
+1. Configure your Bitbucket DC & Jira DC URLs + Personal Access Tokens once in **Bitbucket → Settings** (leave **Share Bitbucket & Jira credentials with Orca Agents & Bots** enabled).
+2. Create a bot in Orca's **Bots** tab (or reuse an existing bot).
+3. Replace `~/.orca/bots/<bot-name>/SOUL.md` with the matching file from `bots/<id>/SOUL.md` (or click **Export SOUL.md** in **Bitbucket → Bots** to save a version pre-filled with your URLs and repos).
+4. Start chatting with or scheduling that bot — it will call the `bitbucket-jira` MCP tools directly!

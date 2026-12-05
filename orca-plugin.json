@@ -2,12 +2,12 @@
   "manifestVersion": 2,
   "id": "bitbucket-connector",
   "name": "Bitbucket",
-  "version": "0.2.0",
-  "description": "Self-hosted Bitbucket Data Center / Server connector for Orca: Pull Requests, CI builds, code review, status bar, worktree/agent workflows, and Jira/Specs bot automations.",
+  "version": "0.3.0",
+  "description": "Self-hosted Bitbucket Data Center / Server connector for Orca: Pull Requests, CI builds, code review, status bar, worktree/agent workflows, Jira/Specs bots, and built-in Bitbucket+Jira MCP server.",
   "repository": "https://github.com/latte101/orca-bb-connector",
   "license": "MIT",
   "engines": {
-    "orca": ">=1.4.259"
+    "orca": ">=1.4.276"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -45,6 +45,16 @@
       { "on": "workspace.changed" },
       { "on": "workspace.created" },
       { "on": "workspace.removed" }
+    ],
+    "hooks": [
+      { "event": "agent.launch.before", "onError": "pass" }
+    ],
+    "mcpServers": [
+      {
+        "name": "bitbucket-jira",
+        "command": "node",
+        "args": ["scripts/bb-jira-mcp.mjs"]
+      }
     ],
     "settings": [
       {
@@ -109,6 +119,13 @@
         "default": 60,
         "title": "Status Poll Interval (seconds)",
         "description": "How often to refresh the active workspace PR and CI status bar indicator (minimum 15s, 0 to disable)."
+      },
+      {
+        "key": "shareCredentialsWithAgents",
+        "type": "boolean",
+        "default": true,
+        "title": "Share Credentials with Orca Agents & Bots",
+        "description": "Automatically passes saved Bitbucket & Jira URLs and tokens as environment variables when Orca launches agents/bots so the bitbucket-jira MCP server works out of the box."
       }
     ]
   },

@@ -213,7 +213,11 @@ function stackHeader(ctx: BotStackContext): string {
     '- CI/CD: Jenkins / Bamboo reporting build statuses to Bitbucket Data Center',
     '- Code Stack: TypeScript / JavaScript (Node.js / React / Angular)',
     '- Reporting Channel: Orca only (bot chats, automation run output, local Markdown reports)',
-    '- Helper CLI: Use `node scripts/bb-jira-cli.mjs` (or Bitbucket DC `/rest/api/1.0` & Jira DC `/rest/api/2` with Bearer PAT from `BITBUCKET_TOKEN` / `JIRA_TOKEN`) — never log or commit tokens.'
+    '## Bitbucket & Jira Tools (`bitbucket-jira` MCP Server)',
+    '- Use the built-in `bitbucket-jira` MCP tools exposed by the Orca Bitbucket Connector plugin:',
+    '  - Bitbucket: `bitbucket_list_prs`, `bitbucket_get_pr`, `bitbucket_get_pr_changes`, `bitbucket_get_commit_builds`, `bitbucket_add_pr_comment`, `bitbucket_set_pr_review`, `bitbucket_create_pr`',
+    '  - Jira: `jira_search_issues`, `jira_get_issue`, `jira_add_comment`, `jira_add_labels`',
+    '- Credentials come from Orca Bitbucket Connector Settings (injected automatically via `BITBUCKET_URL` / `BITBUCKET_TOKEN` / `JIRA_URL` / `JIRA_TOKEN`). Never log, print, or commit tokens.'
   ].join('\n')
 }
 

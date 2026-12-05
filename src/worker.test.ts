@@ -522,6 +522,26 @@ test('worker lists 7 bots, creates/toggles/deletes Orca automations, and runs bo
     null
   )
 
+  // Verify agent.launch.before injects saved Bitbucket & Jira env vars for the bitbucket-jira MCP server
+  const hookDecision = await worker.hooks.fire('agent.launch.before', {
+    agent: 'claude',
+    workspaceId: 'ws-main',
+    workspaceKind: 'worktree',
+    command: 'claude',
+    env: { EXISTING: '1' }
+  })
+  assert.equal(hookDecision.kind, 'continue')
+  if (hookDecision.kind === 'continue') {
+    assert.equal(hookDecision.event.env.EXISTING, '1')
+    assert.equal(hookDecision.event.env.BITBUCKET_URL, 'https://bb.local')
+    assert.equal(hookDecision.event.env.BITBUCKET_TOKEN, 'bb-pat')
+    assert.equal(hookDecision.event.env.JIRA_URL, 'https://jira.local')
+    assert.equal(hookDecision.event.env.JIRA_TOKEN, 'jira-pat')
+    assert.equal(hookDecision.event.env.JIRA_PROJECT_KEY, 'ENG')
+    assert.equal(hookDecision.event.env.SPECS_PROJECT, 'ARCH')
+    assert.equal(hookDecision.event.env.SPECS_REPO, 'specs')
+  }
+
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })

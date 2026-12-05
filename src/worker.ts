@@ -68,6 +68,15 @@ function readNumberSetting(settings: Record<string, unknown>, key: string, fallb
   return typeof val === 'number' && Number.isFinite(val) ? val : fallback
 }
 
+function readBooleanSetting(
+  settings: Record<string, unknown>,
+  key: string,
+  fallback: boolean
+): boolean {
+  const val = settings[key]
+  return typeof val === 'boolean' ? val : fallback
+}
+
 function buildAgentPrompt(
   mode: Exclude<PrWorktreeMode, 'open'>,
   pr: BitbucketPullRequest,
@@ -171,6 +180,11 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
       const specsRepo = readStringSetting(settings, 'specsRepo')
       const defaultAgent = readStringSetting(settings, 'defaultAgent', 'claude') || 'claude'
       const pollIntervalSeconds = readNumberSetting(settings, 'pollIntervalSeconds', 60)
+      const shareCredentialsWithAgents = readBooleanSetting(
+        settings,
+        'shareCredentialsWithAgents',
+        true
+      )
 
       return {
         baseUrl,
@@ -186,6 +200,7 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
         specsRepo,
         defaultAgent,
         pollIntervalSeconds,
+        shareCredentialsWithAgents,
         configured: Boolean(baseUrl && token),
         jiraConfigured: Boolean(jiraBaseUrl && jiraToken)
       }
@@ -206,6 +221,7 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
         specsRepo: cfg.specsRepo,
         defaultAgent: cfg.defaultAgent,
         pollIntervalSeconds: cfg.pollIntervalSeconds,
+        shareCredentialsWithAgents: cfg.shareCredentialsWithAgents,
         configured: cfg.configured,
         jiraConfigured: cfg.jiraConfigured
       }
@@ -622,6 +638,12 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
               ? 0
               : Math.max(MIN_POLL_SECONDS, Math.round(input.pollIntervalSeconds))
           await orca.settings.set('pollIntervalSeconds', clamped)
+        }
+        if (input.shareCredentialsWithAgents !== undefined) {
+          await orca.settings.set(
+            'shareCredentialsWithAgents',
+            Boolean(input.shareCredentialsWithAgents)
+          )
         }
 
         if (input.clearToken) {
@@ -1166,6 +1188,41 @@ export function createBitbucketWorker(deps: WorkerDeps = {}) {
         } catch (err) {
           return `Connection failed: ${err instanceof Error ? err.message : String(err)}`
         }
+      })
+    )
+
+    // --- Hooks (inject saved Bitbucket & Jira env into launched Orca agents/bots) ---
+
+    disposables.push(
+      orca.hooks.on('agent.launch.before', async (event, next) => {
+        const cfg = await readConfig()
+        if (!cfg.shareCredentialsWithAgents) return next()
+
+        const extraEnv: Record<string, string> = {}
+        if (cfg.baseUrl && !event.env.BITBUCKET_URL) extraEnv.BITBUCKET_URL = cfg.baseUrl
+        if (cfg.token && !event.env.BITBUCKET_TOKEN) extraEnv.BITBUCKET_TOKEN = cfg.token
+        if (cfg.defaultProject && !event.env.BITBUCKET_DEFAULT_PROJECT) {
+          extraEnv.BITBUCKET_DEFAULT_PROJECT = cfg.defaultProject
+        }
+        if (cfg.defaultRepo && !event.env.BITBUCKET_DEFAULT_REPO) {
+          extraEnv.BITBUCKET_DEFAULT_REPO = cfg.defaultRepo
+        }
+        if (cfg.jiraBaseUrl && !event.env.JIRA_URL) extraEnv.JIRA_URL = cfg.jiraBaseUrl
+        if (cfg.jiraToken && !event.env.JIRA_TOKEN) extraEnv.JIRA_TOKEN = cfg.jiraToken
+        if (cfg.jiraProjectKey && !event.env.JIRA_PROJECT_KEY) {
+          extraEnv.JIRA_PROJECT_KEY = cfg.jiraProjectKey
+        }
+        if (cfg.specsProject && !event.env.SPECS_PROJECT) extraEnv.SPECS_PROJECT = cfg.specsProject
+        if (cfg.specsRepo && !event.env.SPECS_REPO) extraEnv.SPECS_REPO = cfg.specsRepo
+
+        if (Object.keys(extraEnv).length === 0) return next()
+        return next({
+          ...event,
+          env: {
+            ...event.env,
+            ...extraEnv
+          }
+        })
       })
     )
 

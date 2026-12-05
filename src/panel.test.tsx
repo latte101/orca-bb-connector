@@ -49,6 +49,7 @@ test('shows setup prompt when unconfigured and lets user configure Bitbucket', a
     specsRepo: '',
     defaultAgent: 'claude',
     pollIntervalSeconds: 60,
+    shareCredentialsWithAgents: true,
     configured: false,
     jiraConfigured: false
   }
@@ -82,6 +83,7 @@ test('shows setup prompt when unconfigured and lets user configure Bitbucket', a
           specsRepo: input.specsRepo ?? '',
           defaultAgent: input.defaultAgent ?? 'claude',
           pollIntervalSeconds: input.pollIntervalSeconds ?? 60,
+          shareCredentialsWithAgents: input.shareCredentialsWithAgents ?? true,
           configured: Boolean(input.baseUrl && input.token),
           jiraConfigured: Boolean(input.jiraBaseUrl && input.jiraToken)
         }
@@ -151,6 +153,7 @@ test('lists PRs, opens PR inspector, approves PR, and posts a comment', async ()
         specsRepo: 'specs',
         defaultAgent: 'claude',
         pollIntervalSeconds: 60,
+        shareCredentialsWithAgents: true,
         configured: true,
         jiraConfigured: true
       }),
@@ -249,6 +252,7 @@ test('creates a pull request from the Create PR tab and opens it in inspector', 
         specsRepo: 'specs',
         defaultAgent: 'claude',
         pollIntervalSeconds: 60,
+        shareCredentialsWithAgents: true,
         configured: true,
         jiraConfigured: true
       }),
@@ -326,6 +330,7 @@ test('renders Bots tab with 7 stack-tailored templates and creates an Orca autom
         specsRepo: 'specs',
         defaultAgent: 'claude',
         pollIntervalSeconds: 60,
+        shareCredentialsWithAgents: true,
         configured: true,
         jiraConfigured: true
       }),

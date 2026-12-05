@@ -23,6 +23,7 @@ import {
   shell,
   Skeleton,
   Stack,
+  Switch,
   Tab,
   Tabs,
   Text,
@@ -100,6 +101,7 @@ const formSpecsProjectAtom = atom<string>('')
 const formSpecsRepoAtom = atom<string>('')
 const formDefaultAgentAtom = atom<string>('claude')
 const formPollIntervalAtom = atom<string>('60')
+const formShareCredsAtom = atom<boolean>(true)
 const settingsBusyAtom = atom<boolean>(false)
 const connectionInfoAtom = atom<BitbucketServerInfo | null>(null)
 const jiraInfoAtom = atom<JiraServerInfo | null>(null)
@@ -204,6 +206,7 @@ function syncSettingsForm(cfg: PluginConfigState): void {
   set(formSpecsRepoAtom, cfg.specsRepo)
   set(formDefaultAgentAtom, cfg.defaultAgent || 'claude')
   set(formPollIntervalAtom, String(cfg.pollIntervalSeconds))
+  set(formShareCredsAtom, cfg.shareCredentialsWithAgents)
 }
 
 function syncCreateDefaults(status: WorkspaceBitbucketStatus | null): void {
@@ -578,6 +581,7 @@ async function saveSettings(testConnection: boolean): Promise<void> {
       specsRepo: read(formSpecsRepoAtom),
       defaultAgent: read(formDefaultAgentAtom),
       pollIntervalSeconds: Number.isFinite(pollNum) ? pollNum : 60,
+      shareCredentialsWithAgents: read(formShareCredsAtom),
       testConnection
     })
     set(configAtom, res.config)
@@ -1814,6 +1818,7 @@ function SettingsTab() {
   const specsRepo = read(formSpecsRepoAtom)
   const defaultAgent = read(formDefaultAgentAtom)
   const pollInterval = read(formPollIntervalAtom)
+  const shareCreds = read(formShareCredsAtom)
   const busy = read(settingsBusyAtom)
   const info = read(connectionInfoAtom)
   const jiraInfo = read(jiraInfoAtom)
@@ -2002,6 +2007,12 @@ function SettingsTab() {
           onChange={(v) => set(formPollIntervalAtom, v)}
         />
       </Field>
+
+      <Switch
+        label="Share Bitbucket & Jira credentials with Orca Agents & Bots (bitbucket-jira MCP)"
+        checked={shareCreds}
+        onChange={(checked) => set(formShareCredsAtom, checked)}
+      />
 
       <Row gap="xs" wrap>
         <Button variant="solid" tone="accent" disabled={busy} onPress={() => saveSettings(true)}>
