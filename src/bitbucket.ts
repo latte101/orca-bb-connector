@@ -87,11 +87,18 @@ export type BitbucketChangedFile = {
   srcPath?: string
 }
 
+export type MergeStrategyId = 'default' | 'merge-commit' | 'squash' | 'fast-forward' | 'rebase-no-ff' | 'rebase-ff-only'
+
 export type BitbucketMergeStatus = {
   canMerge: boolean
   conflicted: boolean
   outcome: string
   vetoes: { summaryMessage: string; detailedMessage: string }[]
+}
+
+export function extractJiraKeys(text: string): string[] {
+  const matches = text.match(/\b[A-Z][A-Z0-9_]+-\d+\b/g) ?? []
+  return [...new Set(matches)]
 }
 
 export type BitbucketBranch = {
@@ -606,6 +613,49 @@ export class BitbucketClient {
       .filter((file) => Boolean(file.path))
   }
 
+  async getPullRequestFileDiff(
+    projectKey: string,
+    repoSlug: string,
+    prId: number,
+    filePath: string
+  ): Promise<string> {
+    const encodedPath = filePath
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/')
+    const { data } = await this.requestJson(
+      `${this.repoPath(projectKey, repoSlug)}/pull-requests/${prId}/diff/${encodedPath}`,
+      { query: { contextLines: 3, withComments: 'false' } }
+    )
+    const obj = asRecord(data)
+    const diffs = asArray(obj.diffs)
+    if (diffs.length === 0) return '(No textual diff available — binary or empty change)'
+
+    const lines: string[] = []
+    for (const rawDiff of diffs) {
+      const diff = asRecord(rawDiff)
+      const src = asString(asRecord(diff.source).toString) || '/dev/null'
+      const dst = asString(asRecord(diff.destination).toString) || '/dev/null'
+      lines.push(`--- a/${src}`)
+      lines.push(`+++ b/${dst}`)
+      for (const rawHunk of asArray(diff.hunks)) {
+        const hunk = asRecord(rawHunk)
+        lines.push(
+          `@@ -${asNumber(hunk.sourceLine)},${asNumber(hunk.sourceSpan)} +${asNumber(hunk.destinationLine)},${asNumber(hunk.destinationSpan)} @@`
+        )
+        for (const rawSeg of asArray(hunk.segments)) {
+          const seg = asRecord(rawSeg)
+          const segType = asString(seg.type)
+          const prefix = segType === 'ADDED' ? '+' : segType === 'REMOVED' ? '-' : ' '
+          for (const rawLine of asArray(seg.lines)) {
+            lines.push(`${prefix}${asString(asRecord(rawLine).line)}`)
+          }
+        }
+      }
+    }
+    return lines.join('\n')
+  }
+
   async getMergeStatus(
     projectKey: string,
     repoSlug: string,
@@ -692,22 +742,54 @@ export class BitbucketClient {
     repoSlug: string,
     prId: number,
     text: string,
-    parentId?: number
+    options?: { parentId?: number; path?: string; line?: number; lineType?: 'ADDED' | 'REMOVED' | 'CONTEXT' }
   ): Promise<BitbucketComment> {
     const trimmed = text.trim()
     if (!trimmed) {
       throw new BitbucketError('Comment text cannot be empty.', 0, 'invalid_params')
     }
     const payload: Record<string, unknown> = { text: trimmed }
-    if (parentId !== undefined) payload.parent = { id: parentId }
+    if (options?.parentId !== undefined) payload.parent = { id: options.parentId }
+    if (options?.path) {
+      payload.anchor = {
+        path: options.path,
+        fileType: options.lineType === 'REMOVED' ? 'FROM' : 'TO',
+        ...(options.line !== undefined
+          ? { line: options.line, lineType: options.lineType ?? 'ADDED' }
+          : {})
+      }
+    }
     const { data } = await this.requestJson(
       `${this.repoPath(projectKey, repoSlug)}/pull-requests/${prId}/comments`,
       { method: 'POST', body: payload }
     )
-    return parseComment(data, parentId)
+    return parseComment(data, options?.parentId, options?.path, options?.line)
   }
 
-  async mergePullRequest(
+  async updatePullRequest(
+    projectKey: string,
+    repoSlug: string,
+    prId: number,
+    input: { version: number; title: string; description: string }
+  ): Promise<BitbucketPullRequest> {
+    const title = input.title.trim()
+    if (!title) throw new BitbucketError('Pull request title cannot be empty.', 0, 'invalid_params')
+    const user = await this.getCurrentUser().catch(() => null)
+    const { data } = await this.requestJson(
+      `${this.repoPath(projectKey, repoSlug)}/pull-requests/${prId}`,
+      {
+        method: 'PUT',
+        body: {
+          version: input.version,
+          title,
+          description: input.description
+        }
+      }
+    )
+    return parsePullRequest(data, this.baseUrl, user?.slug)
+  }
+
+  async declinePullRequest(
     projectKey: string,
     repoSlug: string,
     prId: number,
@@ -715,11 +797,47 @@ export class BitbucketClient {
   ): Promise<BitbucketPullRequest> {
     const user = await this.getCurrentUser().catch(() => null)
     const { data } = await this.requestJson(
+      `${this.repoPath(projectKey, repoSlug)}/pull-requests/${prId}/decline`,
+      { method: 'POST', query: { version }, body: { version } }
+    )
+    return parsePullRequest(data, this.baseUrl, user?.slug)
+  }
+
+  async reopenPullRequest(
+    projectKey: string,
+    repoSlug: string,
+    prId: number,
+    version: number
+  ): Promise<BitbucketPullRequest> {
+    const user = await this.getCurrentUser().catch(() => null)
+    const { data } = await this.requestJson(
+      `${this.repoPath(projectKey, repoSlug)}/pull-requests/${prId}/reopen`,
+      { method: 'POST', query: { version }, body: { version } }
+    )
+    return parsePullRequest(data, this.baseUrl, user?.slug)
+  }
+
+  async mergePullRequest(
+    projectKey: string,
+    repoSlug: string,
+    prId: number,
+    version: number,
+    options?: { strategyId?: MergeStrategyId; message?: string }
+  ): Promise<BitbucketPullRequest> {
+    const user = await this.getCurrentUser().catch(() => null)
+    const body: Record<string, unknown> = { version }
+    if (options?.strategyId && options.strategyId !== 'default') {
+      body.strategyId = options.strategyId
+    }
+    if (options?.message?.trim()) {
+      body.message = options.message.trim()
+    }
+    const { data } = await this.requestJson(
       `${this.repoPath(projectKey, repoSlug)}/pull-requests/${prId}/merge`,
       {
         method: 'POST',
         query: { version },
-        body: { version }
+        body
       }
     )
     return parsePullRequest(data, this.baseUrl, user?.slug)

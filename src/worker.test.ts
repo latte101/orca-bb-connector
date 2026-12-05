@@ -365,24 +365,97 @@ test('worker creates a new worktree and launches agent when PR has no local work
   await worker.deactivate()
 })
 
-test('worker lists 7 bots, creates/toggles/deletes Orca automations, and runs bot now', async () => {
-  const automations: {
-    id: string
-    name: string
-    agent: string
-    prompt: string
-    promptTruncated: boolean
-    projectId: string | null
-    hostId: string | null
-    workspaceId: string | null
-    workspaceMode: 'existing' | 'new-per-run'
-    schedule: string | null
-    timezone: string
-    enabled: boolean
-    nextRunAt: number | null
-    lastRunAt: number | null
-    createdByThisPlugin: boolean
-  }[] = []
+test('worker supports diffs, PR watch notifications, edit/decline/reopen, and agent env hook', async () => {
+  let prState = makeSamplePr({
+    id: 55,
+    title: 'ENG-101 Add diff viewer',
+    fromRef: {
+      id: 'refs/heads/feat/ENG-101-diffs',
+      displayId: 'feat/ENG-101-diffs',
+      latestCommit: 'sha55',
+      repository: { slug: 'platform-api', name: 'platform-api', project: { key: 'CORE' } }
+    }
+  })
+  let buildState = 'INPROGRESS'
+
+  const mockFetch: FetchLike = async (input, init) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    if (url.includes('jira.local/rest/api/2/issue/ENG-101')) {
+      return jsonResponse({
+        key: 'ENG-101',
+        fields: {
+          summary: 'Add inline PR diff viewer',
+          status: { name: 'In Review' },
+          issuetype: { name: 'Story' }
+        }
+      })
+    }
+    if (url.includes('/dashboard/pull-requests')) {
+      return jsonResponse({ values: [] }, { headers: { 'x-ausername': 'dev' } })
+    }
+    if (url.includes('/users/dev')) {
+      return jsonResponse({ slug: 'dev', name: 'dev', displayName: 'Dev' })
+    }
+    if (url.includes('/pull-requests/55/diff/src/app.ts')) {
+      return jsonResponse({
+        diffs: [
+          {
+            source: { toString: 'src/app.ts' },
+            destination: { toString: 'src/app.ts' },
+            hunks: [
+              {
+                sourceLine: 1,
+                sourceSpan: 1,
+                destinationLine: 1,
+                destinationSpan: 2,
+                segments: [
+                  { type: 'CONTEXT', lines: [{ line: 'export const ok = true' }] },
+                  { type: 'ADDED', lines: [{ line: 'export const diff = true' }] }
+                ]
+              }
+            ]
+          }
+        ]
+      })
+    }
+    if (url.includes('/pull-requests/55/activities')) return jsonResponse({ values: [] })
+    if (url.includes('/pull-requests/55/changes')) {
+      return jsonResponse({ values: [{ type: 'MODIFY', path: { toString: 'src/app.ts' } }] })
+    }
+    if (url.includes('/pull-requests/55/merge')) {
+      return jsonResponse({ canMerge: true, conflicted: false, outcome: 'CLEAN', vetoes: [] })
+    }
+    if (url.includes('/pull-requests/55/decline') && method === 'POST') {
+      prState = { ...prState, state: 'DECLINED', open: false }
+      return jsonResponse(prState)
+    }
+    if (url.includes('/pull-requests/55/reopen') && method === 'POST') {
+      prState = { ...prState, state: 'OPEN', open: true }
+      return jsonResponse(prState)
+    }
+    if (url.includes('/pull-requests/55') && method === 'PUT') {
+      const body = JSON.parse(String(init?.body)) as { title: string; description: string }
+      prState = { ...prState, title: body.title, description: body.description, version: 3 }
+      return jsonResponse(prState)
+    }
+    if (url.includes('/pull-requests/55')) return jsonResponse(prState)
+    if (url.includes('/builds')) {
+      return jsonResponse({
+        values: [
+          {
+            state: buildState,
+            key: 'ci',
+            name: 'Jenkins',
+            url: 'https://ci.local/55',
+            description: buildState,
+            dateAdded: 1700000400000
+          }
+        ]
+      })
+    }
+    return jsonResponse({}, { status: 404 })
+  }
 
   const host = mockHost({
     settings: {
@@ -392,92 +465,21 @@ test('worker lists 7 bots, creates/toggles/deletes Orca automations, and runs bo
       specsProject: 'ARCH',
       specsRepo: 'specs',
       defaultAgent: 'claude',
-      pollIntervalSeconds: 0
+      pollIntervalSeconds: 0,
+      shareCredentialsWithAgents: true
     },
     secrets: {
       'bitbucket.httpAccessToken': 'bb-pat',
       'jira.personalAccessToken': 'jira-pat'
     },
     results: {
-      'workspace.readContext': {
-        workspaceId: 'ws-main',
-        branch: 'main',
-        displayName: 'main',
-        terminals: []
-      },
-      'workspace.list': {
-        workspaces: [
-          {
-            id: 'ws-main',
-            kind: 'worktree',
-            name: 'main',
-            project: 'web-app',
-            projectId: 'proj-web',
-            path: '/repos/web-app',
-            branch: 'main',
-            hostId: 'local'
-          }
-        ],
-        truncated: false
-      },
-      'project.list': {
-        projects: [
-          {
-            id: 'proj-web',
-            name: 'web-app',
-            kind: 'git',
-            hostId: 'local',
-            path: '/repos/web-app'
-          }
-        ],
-        truncated: false
-      },
-      'automation.list': () => ({ automations, truncated: false }),
-      'automation.create': (params: {
-        name: string
-        prompt: string
-        agent: string
-        projectId?: string
-        workspaceId?: string
-        schedule: string
-        enabled?: boolean
-      }) => {
-        const id = `auto-${automations.length + 1}`
-        automations.push({
-          id,
-          name: params.name,
-          agent: params.agent,
-          prompt: params.prompt,
-          promptTruncated: false,
-          projectId: params.projectId ?? null,
-          hostId: 'local',
-          workspaceId: params.workspaceId ?? null,
-          workspaceMode: params.projectId ? 'new-per-run' : 'existing',
-          schedule: params.schedule,
-          timezone: 'UTC',
-          enabled: params.enabled ?? true,
-          nextRunAt: null,
-          lastRunAt: null,
-          createdByThisPlugin: true
-        })
-        return { automationId: id }
-      },
-      'automation.update': (params: { automationId: string; enabled?: boolean }) => {
-        const match = automations.find((a) => a.id === params.automationId)
-        if (match && params.enabled !== undefined) match.enabled = params.enabled
-        return { updated: Boolean(match) }
-      },
-      'automation.delete': (params: { automationId: string }) => {
-        const idx = automations.findIndex((a) => a.id === params.automationId)
-        if (idx >= 0) automations.splice(idx, 1)
-        return { deleted: idx >= 0 }
-      },
-      'agent.launch': { terminalId: 'term-bot-1' },
+      'workspace.readContext': null,
+      'workspace.list': { workspaces: [], truncated: false },
+      'project.list': { projects: [], truncated: false },
+      'notifications.show': { delivered: true },
       'statusBar.update': { ok: true }
     }
   })
-
-  const mockFetch: FetchLike = async () => jsonResponse({ values: [] })
 
   const worker = await mountWorker(
     {
@@ -490,37 +492,66 @@ test('worker lists 7 bots, creates/toggles/deletes Orca automations, and runs bo
     { host }
   )
 
-  const initial = await worker.request('bots.list')
-  assert.equal(initial.items.length, 7)
-  assert.equal(initial.projects.length, 1)
-
-  const created = await worker.request('bots.createAutomation', {
-    templateId: 'spec-drafting',
-    projectId: 'proj-web'
+  // Detail resolves linked Jira issue ENG-101
+  const detail = await worker.request('pr.detail', {
+    projectKey: 'CORE',
+    repoSlug: 'platform-api',
+    prId: 55
   })
-  assert.equal(created.automationId, 'auto-1')
+  assert.equal(detail.linkedJiraIssues.length, 1)
+  assert.equal(detail.linkedJiraIssues[0].key, 'ENG-101')
+  assert.equal(detail.linkedJiraIssues[0].status, 'In Review')
 
-  const afterCreate = await worker.request('bots.list')
-  const specBot = afterCreate.items.find((i) => i.template.id === 'spec-drafting')
-  assert.equal(specBot?.automation?.id, 'auto-1')
-  assert.equal(specBot?.automation?.enabled, true)
+  // File diff
+  const diffRes = await worker.request('pr.diff', {
+    projectKey: 'CORE',
+    repoSlug: 'platform-api',
+    prId: 55,
+    filePath: 'src/app.ts'
+  })
+  assert.match(diffRes.diff, /\+export const diff = true/)
 
-  await worker.request('bots.toggleAutomation', { automationId: 'auto-1', enabled: false })
-  const afterPause = await worker.request('bots.list')
-  assert.equal(
-    afterPause.items.find((i) => i.template.id === 'spec-drafting')?.automation?.enabled,
-    false
-  )
+  // Watch PR -> CI finishes -> triggers desktop notification
+  const watched = await worker.request('pr.watch', {
+    projectKey: 'CORE',
+    repoSlug: 'platform-api',
+    prId: 55,
+    watching: true
+  })
+  assert.equal(watched.watching, true)
 
-  const ran = await worker.request('bots.runNow', { templateId: 'hands-off' })
-  assert.equal(ran.terminalId, 'term-bot-1')
+  buildState = 'FAILED'
+  await worker.request('workspace.status', { refresh: true })
+  const notifications = host.callsOf('notifications.show') as { title: string; body?: string }[]
+  assert.equal(notifications.length, 1)
+  assert.match(notifications[0].body ?? '', /CI is now FAILED/)
 
-  await worker.request('bots.deleteAutomation', { automationId: 'auto-1' })
-  const afterDelete = await worker.request('bots.list')
-  assert.equal(
-    afterDelete.items.find((i) => i.template.id === 'spec-drafting')?.automation,
-    null
-  )
+  // Edit, Decline, and Reopen PR
+  const edited = await worker.request('pr.update', {
+    projectKey: 'CORE',
+    repoSlug: 'platform-api',
+    prId: 55,
+    version: 2,
+    title: 'ENG-101 Updated title',
+    description: 'Updated body'
+  })
+  assert.equal(edited.pr.title, 'ENG-101 Updated title')
+
+  const declined = await worker.request('pr.decline', {
+    projectKey: 'CORE',
+    repoSlug: 'platform-api',
+    prId: 55,
+    version: 3
+  })
+  assert.equal(declined.pr.state, 'DECLINED')
+
+  const reopened = await worker.request('pr.reopen', {
+    projectKey: 'CORE',
+    repoSlug: 'platform-api',
+    prId: 55,
+    version: 3
+  })
+  assert.equal(reopened.pr.state, 'OPEN')
 
   // Verify agent.launch.before injects saved Bitbucket & Jira env vars for the bitbucket-jira MCP server
   const hookDecision = await worker.hooks.fire('agent.launch.before', {

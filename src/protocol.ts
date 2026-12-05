@@ -7,11 +7,11 @@ import type {
   BitbucketPullRequest,
   BitbucketServerInfo,
   BuildSummary,
+  MergeStrategyId,
   PullRequestState,
   ReviewStatus
 } from './bitbucket.ts'
-import type { BotTemplateDefinition, BotTemplateId } from './bots.ts'
-import type { JiraServerInfo } from './jira.ts'
+import type { JiraIssueSummary, JiraServerInfo } from './jira.ts'
 
 export type PluginConfigState = {
   baseUrl: string
@@ -59,34 +59,13 @@ export type PrDetailPayload = {
   comments: BitbucketComment[]
   changes: BitbucketChangedFile[]
   mergeStatus: BitbucketMergeStatus | null
+  linkedJiraIssues: JiraIssueSummary[]
+  watching: boolean
   existingWorkspaceId: string | null
   matchingProjectId: string | null
 }
 
 export type PrWorktreeMode = 'open' | 'review' | 'fix'
-
-export type BotAutomationInfo = {
-  id: string
-  name: string
-  agent: string
-  schedule: string | null
-  enabled: boolean
-  projectId: string | null
-  nextRunAt: number | null
-  lastRunAt: number | null
-}
-
-export type BotCatalogItem = {
-  template: BotTemplateDefinition
-  automation: BotAutomationInfo | null
-  soulMarkdown: string
-}
-
-export type OrcaProjectChoice = {
-  id: string
-  name: string
-  hostId: string | null
-}
 
 declare module 'orca' {
   interface PluginRequests {
@@ -156,6 +135,17 @@ declare module 'orca' {
       }
       output: PrDetailPayload
     }
+    'pr.diff': {
+      input: {
+        projectKey: string
+        repoSlug: string
+        prId: number
+        filePath: string
+      }
+      output: {
+        diff: string
+      }
+    }
     'pr.review': {
       input: {
         projectKey: string
@@ -174,12 +164,28 @@ declare module 'orca' {
         prId: number
         text: string
         parentId?: number
+        path?: string
+        line?: number
+        lineType?: 'ADDED' | 'REMOVED' | 'CONTEXT'
       }
       output: {
         comments: BitbucketComment[]
       }
     }
-    'pr.merge': {
+    'pr.update': {
+      input: {
+        projectKey: string
+        repoSlug: string
+        prId: number
+        version: number
+        title: string
+        description: string
+      }
+      output: {
+        pr: BitbucketPullRequest
+      }
+    }
+    'pr.decline': {
       input: {
         projectKey: string
         repoSlug: string
@@ -188,6 +194,41 @@ declare module 'orca' {
       }
       output: {
         pr: BitbucketPullRequest
+      }
+    }
+    'pr.reopen': {
+      input: {
+        projectKey: string
+        repoSlug: string
+        prId: number
+        version: number
+      }
+      output: {
+        pr: BitbucketPullRequest
+      }
+    }
+    'pr.merge': {
+      input: {
+        projectKey: string
+        repoSlug: string
+        prId: number
+        version: number
+        strategyId?: MergeStrategyId
+        message?: string
+      }
+      output: {
+        pr: BitbucketPullRequest
+      }
+    }
+    'pr.watch': {
+      input: {
+        projectKey: string
+        repoSlug: string
+        prId: number
+        watching: boolean
+      }
+      output: {
+        watching: boolean
       }
     }
     'pr.branches': {
@@ -225,54 +266,6 @@ declare module 'orca' {
         workspaceId: string
         terminalId: string | null
         created: boolean
-        message: string
-      }
-    }
-    'bots.list': {
-      output: {
-        items: BotCatalogItem[]
-        projects: OrcaProjectChoice[]
-      }
-    }
-    'bots.createAutomation': {
-      input: {
-        templateId: BotTemplateId
-        schedule?: string
-        projectId?: string
-        agent?: string
-        enabled?: boolean
-      }
-      output: {
-        automationId: string
-        message: string
-      }
-    }
-    'bots.toggleAutomation': {
-      input: {
-        automationId: string
-        enabled: boolean
-      }
-      output: {
-        updated: boolean
-        message: string
-      }
-    }
-    'bots.deleteAutomation': {
-      input: {
-        automationId: string
-      }
-      output: {
-        deleted: boolean
-        message: string
-      }
-    }
-    'bots.runNow': {
-      input: {
-        templateId: BotTemplateId
-      }
-      output: {
-        workspaceId: string
-        terminalId: string
         message: string
       }
     }

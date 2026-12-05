@@ -13,6 +13,14 @@ export type JiraServerInfo = {
   currentUser: JiraUser | null
 }
 
+export type JiraIssueSummary = {
+  key: string
+  summary: string
+  status: string
+  issueType: string
+  url: string
+}
+
 export type JiraConfig = {
   baseUrl: string
   token: string
@@ -149,6 +157,27 @@ export class JiraClient {
       version: asString(infoObj.version) || 'unknown',
       serverTitle: asString(infoObj.serverTitle) || 'Jira Data Center',
       currentUser: parseJiraUser(myself)
+    }
+  }
+
+  async getIssueSummary(issueKey: string): Promise<JiraIssueSummary | null> {
+    const key = issueKey.trim().toUpperCase()
+    if (!key) return null
+    try {
+      const raw = await this.requestJson(
+        `/rest/api/2/issue/${encodeURIComponent(key)}?fields=summary,status,issuetype`
+      )
+      const obj = asRecord(raw)
+      const fields = asRecord(obj.fields)
+      return {
+        key: asString(obj.key) || key,
+        summary: asString(fields.summary),
+        status: asString(asRecord(fields.status).name) || 'Unknown',
+        issueType: asString(asRecord(fields.issuetype).name) || 'Issue',
+        url: `${this.baseUrl}/browse/${encodeURIComponent(key)}`
+      }
+    } catch {
+      return null
     }
   }
 }

@@ -15,7 +15,7 @@ The Orca Bitbucket Connector plugin (`v0.3.0+`) ships a built-in **`bitbucket-ji
 
 That means **any bot created with these `SOUL.md` files** (whether in Orca's native **Bots** tab or as an Orca Automation) automatically gets native Bitbucket DC & Jira DC MCP tools from any directory:
 
-- **Bitbucket**: `bitbucket_list_prs`, `bitbucket_get_pr`, `bitbucket_get_pr_changes`, `bitbucket_get_commit_builds`, `bitbucket_add_pr_comment`, `bitbucket_set_pr_review`, `bitbucket_create_pr`
+- **Bitbucket**: `bitbucket_list_prs`, `bitbucket_get_pr`, `bitbucket_get_pr_changes`, `bitbucket_get_pr_diff`, `bitbucket_get_commit_builds`, `bitbucket_add_pr_comment`, `bitbucket_set_pr_review`, `bitbucket_create_pr`
 - **Jira**: `jira_search_issues`, `jira_get_issue`, `jira_add_comment`, `jira_add_labels`
 
 *(Merge, remote branch deletion, and Jira close/delete tools are intentionally omitted to enforce semi-autonomous safety at the tool boundary.)*
@@ -36,5 +36,5 @@ That means **any bot created with these `SOUL.md` files** (whether in Orca's nat
 
 1. Configure your Bitbucket DC & Jira DC URLs + Personal Access Tokens once in **Bitbucket → Settings** (leave **Share Bitbucket & Jira credentials with Orca Agents & Bots** enabled).
 2. Create a bot in Orca's **Bots** tab (or reuse an existing bot).
-3. Replace `~/.orca/bots/<bot-name>/SOUL.md` with the matching file from `bots/<id>/SOUL.md` (or click **Export SOUL.md** in **Bitbucket → Bots** to save a version pre-filled with your URLs and repos).
+3. Replace `~/.orca/bots/<bot-name>/SOUL.md` with the matching file from `bots/<id>/SOUL.md`.
 4. Start chatting with or scheduling that bot — it will call the `bitbucket-jira` MCP tools directly!

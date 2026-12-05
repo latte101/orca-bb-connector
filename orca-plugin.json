@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "bitbucket-connector",
   "name": "Bitbucket",
-  "version": "0.3.0",
-  "description": "Self-hosted Bitbucket Data Center / Server connector for Orca: Pull Requests, CI builds, code review, status bar, worktree/agent workflows, Jira/Specs bots, and built-in Bitbucket+Jira MCP server.",
+  "version": "0.4.0",
+  "description": "Self-hosted Bitbucket Data Center / Server connector for Orca: Pull Requests, diffs, CI builds, inline review, merge strategies, PR watch notifications, worktree/agent workflows, and built-in Bitbucket+Jira MCP server.",
   "repository": "https://github.com/latte101/orca-bb-connector",
   "license": "MIT",
   "engines": {
@@ -137,8 +137,6 @@
     { "kind": "workspace:write" },
     { "kind": "workspace:create" },
     { "kind": "agent:launch" },
-    { "kind": "automation:read" },
-    { "kind": "automation:write" },
     { "kind": "notifications:show" }
   ]
 }

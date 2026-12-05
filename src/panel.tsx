@@ -5,10 +5,9 @@ import {
   Button,
   Callout,
   Code,
-  Collapsible,
+  CodeView,
   EmptyState,
   Field,
-  files,
   Heading,
   IconButton,
   Input,
@@ -39,14 +38,12 @@ import type {
   BitbucketPullRequest,
   BitbucketServerInfo,
   BuildSummary,
+  MergeStrategyId,
   PullRequestState,
   ReviewStatus
 } from './bitbucket.ts'
-import type { BotTemplateId } from './bots.ts'
 import type { JiraServerInfo } from './jira.ts'
 import type {
-  BotCatalogItem,
-  OrcaProjectChoice,
   PluginConfigState,
   PrDetailPayload,
   PrListScope,
@@ -75,19 +72,28 @@ const detailAtom = atom<PrDetailPayload | null>(null)
 const detailLoadingAtom = atom<boolean>(false)
 const detailTabAtom = atom<string>('overview')
 const actionBusyAtom = atom<boolean>(false)
-const confirmMergeAtom = atom<boolean>(false)
 
+// Merge / Decline / Edit PR state
+const confirmMergeAtom = atom<boolean>(false)
+const mergeStrategyAtom = atom<MergeStrategyId>('default')
+const mergeMessageAtom = atom<string>('')
+const confirmDeclineAtom = atom<boolean>(false)
+const editingPrAtom = atom<boolean>(false)
+const editTitleAtom = atom<string>('')
+const editDescAtom = atom<string>('')
+
+// Diff viewer state
+const activeDiffFileAtom = atom<string | null>(null)
+const activeDiffContentAtom = atom<string | null>(null)
+const diffLoadingAtom = atom<boolean>(false)
+
+// Comments & inline anchor state
 const commentDraftAtom = atom<string>('')
 const replyToAtom = atom<{ id: number; author: string } | null>(null)
+const anchorPathAtom = atom<string>('')
+const anchorLineAtom = atom<string>('')
 
 const bannerAtom = atom<{ tone: Tone; text: string } | null>(null)
-
-// Bots & Automations state
-const botItemsAtom = atom<BotCatalogItem[]>([])
-const botProjectsAtom = atom<OrcaProjectChoice[]>([])
-const botTargetProjectAtom = atom<string>('botTargetProject', '__active__', { persist: 'plugin' })
-const botsLoadingAtom = atom<boolean>(false)
-const botsBusyAtom = atom<boolean>(false)
 
 // Settings form state
 const formBaseUrlAtom = atom<string>('')
@@ -141,6 +147,14 @@ const STATE_OPTIONS = [
   { value: 'MERGED', label: 'Merged' },
   { value: 'DECLINED', label: 'Declined' },
   { value: 'ALL', label: 'All States' }
+] as const
+
+const MERGE_STRATEGY_OPTIONS = [
+  { value: 'default', label: 'Repository default' },
+  { value: 'merge-commit', label: 'Merge commit' },
+  { value: 'squash', label: 'Squash' },
+  { value: 'fast-forward', label: 'Fast-forward' },
+  { value: 'rebase-no-ff', label: 'Rebase + merge' }
 ] as const
 
 // --- Helpers ---
@@ -241,19 +255,6 @@ async function loadPullRequests(): Promise<void> {
   }
 }
 
-async function loadBots(): Promise<void> {
-  set(botsLoadingAtom, true)
-  try {
-    const res = await plugin.request('bots.list')
-    set(botItemsAtom, res.items)
-    set(botProjectsAtom, res.projects)
-  } catch (err) {
-    set(bannerAtom, { tone: 'danger', text: errorText(err) })
-  } finally {
-    set(botsLoadingAtom, false)
-  }
-}
-
 async function refreshAll(): Promise<void> {
   set(bannerAtom, null)
   try {
@@ -262,9 +263,6 @@ async function refreshAll(): Promise<void> {
     syncCreateDefaults(status)
     if (status.configured) {
       await loadPullRequests()
-    }
-    if (read(activeTab) === 'bots') {
-      await loadBots()
     }
     const selected = read(selectedPrKeyAtom)
     if (selected) {
@@ -279,6 +277,10 @@ async function loadPrDetail(projectKey: string, repoSlug: string, prId: number):
   set(selectedPrKeyAtom, { projectKey, repoSlug, prId })
   set(detailLoadingAtom, true)
   set(confirmMergeAtom, false)
+  set(confirmDeclineAtom, false)
+  set(editingPrAtom, false)
+  set(activeDiffFileAtom, null)
+  set(activeDiffContentAtom, null)
   set(bannerAtom, null)
   try {
     const payload = await plugin.request('pr.detail', { projectKey, repoSlug, prId })
@@ -295,8 +297,67 @@ function closePrDetail(): void {
   set(detailAtom, null)
   set(detailTabAtom, 'overview')
   set(confirmMergeAtom, false)
+  set(confirmDeclineAtom, false)
+  set(editingPrAtom, false)
+  set(activeDiffFileAtom, null)
+  set(activeDiffContentAtom, null)
   set(replyToAtom, null)
+  set(anchorPathAtom, '')
+  set(anchorLineAtom, '')
   set(commentDraftAtom, '')
+}
+
+async function loadFileDiff(filePath: string): Promise<void> {
+  const detail = read(detailAtom)
+  if (!detail) return
+  if (read(activeDiffFileAtom) === filePath && read(activeDiffContentAtom) !== null) {
+    set(activeDiffFileAtom, null)
+    set(activeDiffContentAtom, null)
+    return
+  }
+  set(activeDiffFileAtom, filePath)
+  set(activeDiffContentAtom, null)
+  set(diffLoadingAtom, true)
+  try {
+    const res = await plugin.request('pr.diff', {
+      projectKey: detail.pr.projectKey,
+      repoSlug: detail.pr.repoSlug,
+      prId: detail.pr.id,
+      filePath
+    })
+    set(activeDiffContentAtom, res.diff)
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+    set(activeDiffFileAtom, null)
+  } finally {
+    set(diffLoadingAtom, false)
+  }
+}
+
+async function toggleWatchPr(): Promise<void> {
+  const detail = read(detailAtom)
+  if (!detail) return
+  set(actionBusyAtom, true)
+  set(bannerAtom, null)
+  try {
+    const res = await plugin.request('pr.watch', {
+      projectKey: detail.pr.projectKey,
+      repoSlug: detail.pr.repoSlug,
+      prId: detail.pr.id,
+      watching: !detail.watching
+    })
+    set(detailAtom, { ...detail, watching: res.watching })
+    set(bannerAtom, {
+      tone: res.watching ? 'success' : 'neutral',
+      text: res.watching
+        ? `Watching PR #${detail.pr.id} — you'll get Orca desktop notifications on CI, review, comment, or merge updates.`
+        : `Stopped watching PR #${detail.pr.id}.`
+    })
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+  } finally {
+    set(actionBusyAtom, false)
+  }
 }
 
 async function submitReview(status: ReviewStatus): Promise<void> {
@@ -329,6 +390,10 @@ async function submitComment(): Promise<void> {
   const text = read(commentDraftAtom).trim()
   if (!detail || !text) return
   const replyTo = read(replyToAtom)
+  const anchorPath = read(anchorPathAtom).trim()
+  const anchorLineRaw = read(anchorLineAtom).trim()
+  const anchorLine = anchorLineRaw ? Number(anchorLineRaw) : undefined
+
   set(actionBusyAtom, true)
   set(bannerAtom, null)
   try {
@@ -337,12 +402,88 @@ async function submitComment(): Promise<void> {
       repoSlug: detail.pr.repoSlug,
       prId: detail.pr.id,
       text,
-      ...(replyTo ? { parentId: replyTo.id } : {})
+      ...(replyTo ? { parentId: replyTo.id } : {}),
+      ...(!replyTo && anchorPath ? { path: anchorPath } : {}),
+      ...(!replyTo && anchorPath && anchorLine && Number.isFinite(anchorLine)
+        ? { line: Math.round(anchorLine) }
+        : {})
     })
     set(detailAtom, { ...detail, comments: res.comments })
     set(commentDraftAtom, '')
     set(replyToAtom, null)
+    set(anchorPathAtom, '')
+    set(anchorLineAtom, '')
     set(bannerAtom, { tone: 'success', text: 'Comment posted.' })
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+  } finally {
+    set(actionBusyAtom, false)
+  }
+}
+
+async function submitPrEdit(): Promise<void> {
+  const detail = read(detailAtom)
+  if (!detail) return
+  set(actionBusyAtom, true)
+  set(bannerAtom, null)
+  try {
+    await plugin.request('pr.update', {
+      projectKey: detail.pr.projectKey,
+      repoSlug: detail.pr.repoSlug,
+      prId: detail.pr.id,
+      version: detail.pr.version,
+      title: read(editTitleAtom),
+      description: read(editDescAtom)
+    })
+    set(editingPrAtom, false)
+    await loadPrDetail(detail.pr.projectKey, detail.pr.repoSlug, detail.pr.id)
+    set(bannerAtom, { tone: 'success', text: `Updated PR #${detail.pr.id}.` })
+    void loadPullRequests()
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+  } finally {
+    set(actionBusyAtom, false)
+  }
+}
+
+async function submitDecline(): Promise<void> {
+  const detail = read(detailAtom)
+  if (!detail) return
+  set(actionBusyAtom, true)
+  set(bannerAtom, null)
+  try {
+    await plugin.request('pr.decline', {
+      projectKey: detail.pr.projectKey,
+      repoSlug: detail.pr.repoSlug,
+      prId: detail.pr.id,
+      version: detail.pr.version
+    })
+    set(confirmDeclineAtom, false)
+    await loadPrDetail(detail.pr.projectKey, detail.pr.repoSlug, detail.pr.id)
+    set(bannerAtom, { tone: 'neutral', text: `Declined PR #${detail.pr.id}.` })
+    void loadPullRequests()
+  } catch (err) {
+    set(bannerAtom, { tone: 'danger', text: errorText(err) })
+  } finally {
+    set(actionBusyAtom, false)
+  }
+}
+
+async function submitReopen(): Promise<void> {
+  const detail = read(detailAtom)
+  if (!detail) return
+  set(actionBusyAtom, true)
+  set(bannerAtom, null)
+  try {
+    await plugin.request('pr.reopen', {
+      projectKey: detail.pr.projectKey,
+      repoSlug: detail.pr.repoSlug,
+      prId: detail.pr.id,
+      version: detail.pr.version
+    })
+    await loadPrDetail(detail.pr.projectKey, detail.pr.repoSlug, detail.pr.id)
+    set(bannerAtom, { tone: 'success', text: `Reopened PR #${detail.pr.id}.` })
+    void loadPullRequests()
   } catch (err) {
     set(bannerAtom, { tone: 'danger', text: errorText(err) })
   } finally {
@@ -353,6 +494,8 @@ async function submitComment(): Promise<void> {
 async function submitMerge(): Promise<void> {
   const detail = read(detailAtom)
   if (!detail) return
+  const strategyId = read(mergeStrategyAtom)
+  const message = read(mergeMessageAtom).trim()
   set(actionBusyAtom, true)
   set(bannerAtom, null)
   try {
@@ -360,9 +503,12 @@ async function submitMerge(): Promise<void> {
       projectKey: detail.pr.projectKey,
       repoSlug: detail.pr.repoSlug,
       prId: detail.pr.id,
-      version: detail.pr.version
+      version: detail.pr.version,
+      ...(strategyId !== 'default' ? { strategyId } : {}),
+      ...(message ? { message } : {})
     })
     set(confirmMergeAtom, false)
+    set(mergeMessageAtom, '')
     await loadPrDetail(detail.pr.projectKey, detail.pr.repoSlug, detail.pr.id)
     set(bannerAtom, { tone: 'success', text: `Merged PR #${detail.pr.id}.` })
     void loadPullRequests()
@@ -395,83 +541,6 @@ async function triggerWorktreeAction(
     set(bannerAtom, { tone: 'danger', text: errorText(err) })
   } finally {
     set(actionBusyAtom, false)
-  }
-}
-
-async function createBotAutomation(templateId: BotTemplateId): Promise<void> {
-  set(botsBusyAtom, true)
-  set(bannerAtom, null)
-  try {
-    const targetProject = read(botTargetProjectAtom)
-    const res = await plugin.request('bots.createAutomation', {
-      templateId,
-      ...(targetProject && targetProject !== '__active__' ? { projectId: targetProject } : {})
-    })
-    set(bannerAtom, { tone: 'success', text: res.message })
-    await loadBots()
-  } catch (err) {
-    set(bannerAtom, { tone: 'danger', text: errorText(err) })
-  } finally {
-    set(botsBusyAtom, false)
-  }
-}
-
-async function toggleBotAutomation(automationId: string, enabled: boolean): Promise<void> {
-  set(botsBusyAtom, true)
-  set(bannerAtom, null)
-  try {
-    const res = await plugin.request('bots.toggleAutomation', { automationId, enabled })
-    set(bannerAtom, { tone: res.updated ? 'success' : 'neutral', text: res.message })
-    await loadBots()
-  } catch (err) {
-    set(bannerAtom, { tone: 'danger', text: errorText(err) })
-  } finally {
-    set(botsBusyAtom, false)
-  }
-}
-
-async function deleteBotAutomation(automationId: string): Promise<void> {
-  set(botsBusyAtom, true)
-  set(bannerAtom, null)
-  try {
-    const res = await plugin.request('bots.deleteAutomation', { automationId })
-    set(bannerAtom, { tone: res.deleted ? 'neutral' : 'warning', text: res.message })
-    await loadBots()
-  } catch (err) {
-    set(bannerAtom, { tone: 'danger', text: errorText(err) })
-  } finally {
-    set(botsBusyAtom, false)
-  }
-}
-
-async function runBotNow(templateId: BotTemplateId): Promise<void> {
-  set(botsBusyAtom, true)
-  set(bannerAtom, null)
-  try {
-    const res = await plugin.request('bots.runNow', { templateId })
-    set(bannerAtom, { tone: 'success', text: res.message })
-  } catch (err) {
-    set(bannerAtom, { tone: 'danger', text: errorText(err) })
-  } finally {
-    set(botsBusyAtom, false)
-  }
-}
-
-async function exportBotSoul(item: BotCatalogItem): Promise<void> {
-  try {
-    const res = await files.saveAs({
-      suggestedName: `${item.template.id}-SOUL.md`,
-      mimeType: 'text/markdown',
-      data: item.soulMarkdown
-    })
-    if (res.status === 'saved') {
-      set(bannerAtom, {
-        tone: 'success',
-        text: `Saved ${item.template.name} SOUL.md. Drop it into ~/.orca/bots/<bot>/SOUL.md to use in Orca's Bots tab.`
-      })
-    }
-  } catch (err) {
-    set(bannerAtom, { tone: 'danger', text: errorText(err) })
   }
 }
 
@@ -720,6 +789,9 @@ async function openUrl(url: string): Promise<void> {
 // --- Panel Setup ---
 
 export function setup(ctx: PanelContext): void {
+  // Normalize legacy persisted 'bots' tab value back to 'prs'
+  if (read(activeTab) === 'bots') set(activeTab, 'prs')
+
   ctx.subscriptions.push(
     plugin.on('status.updated', (status) => {
       set(workspaceStatusAtom, status)
@@ -737,9 +809,6 @@ export function setup(ctx: PanelContext): void {
       syncCreateDefaults(status)
       if (cfg.configured) {
         await loadPullRequests()
-      }
-      if (read(activeTab) === 'bots') {
-        await loadBots()
       }
     } catch (err) {
       set(bannerAtom, { tone: 'danger', text: errorText(err) })
@@ -779,9 +848,11 @@ function CommentItem({ comment, depth = 0 }: { comment: BitbucketComment; depth?
           <Button
             size="xs"
             variant="ghost"
-            onPress={() =>
+            onPress={() => {
               set(replyToAtom, { id: comment.id, author: comment.author.displayName })
-            }
+              set(anchorPathAtom, '')
+              set(anchorLineAtom, '')
+            }}
           >
             Reply
           </Button>
@@ -805,7 +876,18 @@ function PrInspectorView() {
   const busy = read(actionBusyAtom)
   const tab = read(detailTabAtom)
   const confirmMerge = read(confirmMergeAtom)
+  const mergeStrategy = read(mergeStrategyAtom)
+  const mergeMessage = read(mergeMessageAtom)
+  const confirmDecline = read(confirmDeclineAtom)
+  const editingPr = read(editingPrAtom)
+  const editTitle = read(editTitleAtom)
+  const editDesc = read(editDescAtom)
+  const activeDiffFile = read(activeDiffFileAtom)
+  const activeDiffContent = read(activeDiffContentAtom)
+  const diffLoading = read(diffLoadingAtom)
   const replyTo = read(replyToAtom)
+  const anchorPath = read(anchorPathAtom)
+  const anchorLine = read(anchorLineAtom)
   const commentDraft = read(commentDraftAtom)
 
   if (!selected) return null
@@ -821,6 +903,18 @@ function PrInspectorView() {
           {detail ? <Badge tone={prStateTone(detail.pr.state)}>{detail.pr.state}</Badge> : null}
         </Row>
         <Row gap="xs">
+          {detail?.pr.open ? (
+            <IconButton
+              icon="bell"
+              label={detail.watching ? 'Stop watching pull request' : 'Watch pull request'}
+              tooltip={detail.watching ? 'Watching PR (click to stop)' : 'Watch PR for notifications'}
+              size="xs"
+              variant={detail.watching ? 'solid' : 'ghost'}
+              tone={detail.watching ? 'accent' : 'neutral'}
+              disabled={busy}
+              onPress={toggleWatchPr}
+            />
+          ) : null}
           <IconButton
             icon="refresh"
             label="Refresh pull request"
@@ -871,7 +965,25 @@ function PrInspectorView() {
                 </Text>
               ) : null}
               <Badge tone={buildTone(detail.buildSummary)}>{buildLabel(detail.buildSummary)}</Badge>
+              {detail.watching ? <Badge tone="accent">Watching</Badge> : null}
             </Row>
+
+            {detail.linkedJiraIssues.length > 0 ? (
+              <Row gap="xs" wrap align="center">
+                {detail.linkedJiraIssues.map((issue) => (
+                  <Button
+                    key={issue.key}
+                    size="xs"
+                    variant="outline"
+                    icon="link"
+                    tooltip={`${issue.key}: ${issue.summary}`}
+                    onPress={() => openUrl(issue.url)}
+                  >
+                    {issue.key} · {issue.status}
+                  </Button>
+                ))}
+              </Row>
+            ) : null}
           </Stack>
 
           <Box border radius="md" padding="sm" gap="xs" background="muted">
@@ -980,30 +1092,67 @@ function PrInspectorView() {
                     </Row>
                     <Separator />
                     {confirmMerge ? (
+                      <Stack gap="xs">
+                        <Text size="xs" weight="medium">
+                          Merge into {detail.pr.toBranch}
+                        </Text>
+                        <Select
+                          label="Merge strategy"
+                          value={mergeStrategy}
+                          options={MERGE_STRATEGY_OPTIONS}
+                          onChange={(v) => set(mergeStrategyAtom, v as MergeStrategyId)}
+                        />
+                        <Input
+                          label="Commit message (optional)"
+                          value={mergeMessage}
+                          placeholder="Leave empty for Bitbucket default"
+                          onChange={(v) => set(mergeMessageAtom, v)}
+                        />
+                        <Row gap="xs">
+                          <Button
+                            size="xs"
+                            variant="solid"
+                            tone="success"
+                            disabled={busy}
+                            onPress={submitMerge}
+                          >
+                            Confirm Merge
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={busy}
+                            onPress={() => set(confirmMergeAtom, false)}
+                          >
+                            Cancel
+                          </Button>
+                        </Row>
+                      </Stack>
+                    ) : confirmDecline ? (
                       <Row gap="xs" align="center" wrap>
                         <Text size="xs" weight="medium">
-                          Merge into {detail.pr.toBranch}?
+                          Decline PR #{detail.pr.id}?
                         </Text>
                         <Button
                           size="xs"
                           variant="solid"
-                          tone="success"
+                          tone="danger"
                           disabled={busy}
-                          onPress={submitMerge}
+                          onPress={submitDecline}
                         >
-                          Confirm Merge
+                          Confirm Decline
                         </Button>
                         <Button
                           size="xs"
                           variant="ghost"
                           disabled={busy}
-                          onPress={() => set(confirmMergeAtom, false)}
+                          onPress={() => set(confirmDeclineAtom, false)}
                         >
                           Cancel
                         </Button>
                       </Row>
                     ) : (
-                      <Row justify="start">
+                      <Row justify="between" align="center" gap="xs" wrap>
                         <Button
                           size="xs"
                           variant="outline"
@@ -1015,16 +1164,86 @@ function PrInspectorView() {
                         >
                           Merge Pull Request
                         </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          tone="danger"
+                          disabled={busy}
+                          onPress={() => set(confirmDeclineAtom, true)}
+                        >
+                          Decline PR
+                        </Button>
                       </Row>
                     )}
                   </Box>
+                ) : detail.pr.state === 'DECLINED' ? (
+                  <Row justify="start">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      tone="accent"
+                      disabled={busy}
+                      onPress={submitReopen}
+                    >
+                      Reopen Pull Request
+                    </Button>
+                  </Row>
                 ) : null}
 
                 <Box border radius="md" padding="sm" gap="xs" background="card">
-                  <Text size="xs" weight="semibold">
-                    Description
-                  </Text>
-                  {detail.pr.description ? (
+                  <Row justify="between" align="center">
+                    <Text size="xs" weight="semibold">
+                      Description
+                    </Text>
+                    {detail.pr.open && !editingPr ? (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        icon="edit"
+                        onPress={() => {
+                          set(editTitleAtom, detail.pr.title)
+                          set(editDescAtom, detail.pr.description)
+                          set(editingPrAtom, true)
+                        }}
+                      >
+                        Edit
+                      </Button>
+                    ) : null}
+                  </Row>
+                  {editingPr ? (
+                    <Stack gap="xs">
+                      <Input
+                        label="PR Title"
+                        value={editTitle}
+                        onChange={(v) => set(editTitleAtom, v)}
+                      />
+                      <Textarea
+                        label="PR Description"
+                        rows={4}
+                        value={editDesc}
+                        onChange={(v) => set(editDescAtom, v)}
+                      />
+                      <Row gap="xs">
+                        <Button
+                          size="xs"
+                          variant="solid"
+                          tone="accent"
+                          disabled={busy || !editTitle.trim()}
+                          onPress={submitPrEdit}
+                        >
+                          Save Changes
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={busy}
+                          onPress={() => set(editingPrAtom, false)}
+                        >
+                          Cancel
+                        </Button>
+                      </Row>
+                    </Stack>
+                  ) : detail.pr.description ? (
                     <Markdown content={detail.pr.description} />
                   ) : (
                     <Text size="xs" muted>
@@ -1116,6 +1335,33 @@ function PrInspectorView() {
                         Cancel reply
                       </Button>
                     </Row>
+                  ) : anchorPath ? (
+                    <Stack gap="xs">
+                      <Row justify="between" align="center">
+                        <Row gap="xs" align="center">
+                          <Text size="xs" muted>
+                            Anchored to
+                          </Text>
+                          <Code>{anchorPath}</Code>
+                        </Row>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onPress={() => {
+                            set(anchorPathAtom, '')
+                            set(anchorLineAtom, '')
+                          }}
+                        >
+                          Clear file
+                        </Button>
+                      </Row>
+                      <Input
+                        label="Line number (optional)"
+                        value={anchorLine}
+                        placeholder="e.g. 42 (leave empty for file-level comment)"
+                        onChange={(v) => set(anchorLineAtom, v)}
+                      />
+                    </Stack>
                   ) : null}
                   <Textarea
                     label="Comment"
@@ -1135,7 +1381,7 @@ function PrInspectorView() {
                       disabled={busy || !commentDraft.trim()}
                       onPress={submitComment}
                     >
-                      {replyTo ? 'Post Reply' : 'Post Comment'}
+                      {replyTo ? 'Post Reply' : anchorPath ? 'Post File Comment' : 'Post Comment'}
                     </Button>
                   </Row>
                 </Box>
@@ -1165,20 +1411,61 @@ function PrInspectorView() {
                 />
               ) : (
                 <Stack gap="xs">
-                  {detail.changes.map((file) => (
-                    <Box
-                      key={`${file.type}:${file.path}`}
-                      border
-                      radius="sm"
-                      padding="xs"
-                      background="card"
-                    >
-                      <Row gap="xs" align="center" wrap>
-                        <Badge tone={fileChangeTone(file.type)}>{file.type}</Badge>
-                        <Code>{file.path}</Code>
-                      </Row>
-                    </Box>
-                  ))}
+                  {detail.changes.map((file) => {
+                    const isOpen = activeDiffFile === file.path
+                    return (
+                      <Box
+                        key={`${file.type}:${file.path}`}
+                        border
+                        radius="sm"
+                        padding="xs"
+                        gap="xs"
+                        background="card"
+                      >
+                        <Row justify="between" align="center" gap="xs" wrap>
+                          <Row gap="xs" align="center" wrap>
+                            <Badge tone={fileChangeTone(file.type)}>{file.type}</Badge>
+                            <Code>{file.path}</Code>
+                          </Row>
+                          <Row gap="xs">
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              icon="code"
+                              onPress={() => loadFileDiff(file.path)}
+                            >
+                              {isOpen ? 'Hide Diff' : 'Diff'}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              onPress={() => {
+                                set(replyToAtom, null)
+                                set(anchorPathAtom, file.path)
+                                set(anchorLineAtom, '')
+                                set(detailTabAtom, 'comments')
+                              }}
+                            >
+                              Comment
+                            </Button>
+                          </Row>
+                        </Row>
+                        {isOpen ? (
+                          diffLoading ? (
+                            <Skeleton shape="block" label={`Loading diff for ${file.path}`} />
+                          ) : activeDiffContent !== null ? (
+                            <CodeView
+                              code={activeDiffContent}
+                              language="diff"
+                              label={file.path}
+                              lineNumbers
+                              maxHeight="md"
+                            />
+                          ) : null
+                        ) : null}
+                      </Box>
+                    )
+                  })}
                 </Stack>
               )}
             </Tab>
@@ -1483,182 +1770,6 @@ function PullRequestsTab() {
   )
 }
 
-function BotsTab() {
-  const cfg = read(configAtom)
-  const items = read(botItemsAtom)
-  const projects = read(botProjectsAtom)
-  const targetProject = read(botTargetProjectAtom)
-  const loading = read(botsLoadingAtom)
-  const busy = read(botsBusyAtom)
-
-  const projectOptions = [
-    { value: '__active__', label: 'Active worktree' },
-    ...projects.map((p) => ({ value: p.id, label: p.name }))
-  ]
-
-  return (
-    <Stack gap="sm">
-      <Callout tone="neutral" title="Stack-Tailored Bots (Semi-Autonomous)">
-        Bitbucket DC · Jira DC · Specs Repo · Jenkins/Bamboo · TS/JS · Orca-only reports. Create
-        scheduled Orca Automations, run on demand, or export SOUL.md for Orca&apos;s Bots tab.
-      </Callout>
-
-      <Row gap="xs" align="end">
-        <Box grow>
-          <Field label="Target Project for New Automations">
-            <Select
-              label="Target Project for New Automations"
-              labelHidden
-              value={targetProject}
-              options={projectOptions}
-              onChange={(v) => set(botTargetProjectAtom, v)}
-            />
-          </Field>
-        </Box>
-        <IconButton
-          icon="refresh"
-          label="Refresh bots"
-          size="sm"
-          variant="outline"
-          disabled={loading}
-          onPress={loadBots}
-        />
-      </Row>
-
-      {loading && items.length === 0 ? (
-        <Stack gap="xs">
-          <Skeleton shape="block" label="Loading bot templates" />
-          <Skeleton shape="block" label="Loading bot templates" />
-        </Stack>
-      ) : (
-        <Stack gap="xs">
-          {items.map((item) => {
-            const { template, automation } = item
-            const missingJira = template.requiresJira && cfg && !cfg.jiraConfigured
-            const missingSpecs =
-              template.requiresSpecsRepo && cfg && !(cfg.specsProject && cfg.specsRepo)
-
-            return (
-              <Box
-                key={template.id}
-                border
-                radius="md"
-                padding="sm"
-                gap="xs"
-                background="card"
-              >
-                <Row justify="between" align="center" gap="xs">
-                  <Row gap="xs" align="center" wrap>
-                    <Text size="sm" weight="semibold">
-                      {template.name}
-                    </Text>
-                    <Badge tone="neutral">{template.category}</Badge>
-                    {automation ? (
-                      <Badge tone={automation.enabled ? 'success' : 'warning'}>
-                        {automation.enabled ? 'Scheduled' : 'Paused'}
-                      </Badge>
-                    ) : null}
-                  </Row>
-                  <Code>{automation?.schedule ?? template.defaultSchedule}</Code>
-                </Row>
-
-                <Text size="xs" muted>
-                  {template.summary}
-                </Text>
-
-                {missingJira || missingSpecs ? (
-                  <Row gap="xs" wrap>
-                    {missingJira ? <Badge tone="warning">Configure Jira in Settings</Badge> : null}
-                    {missingSpecs ? (
-                      <Badge tone="warning">Configure Specs Repo in Settings</Badge>
-                    ) : null}
-                  </Row>
-                ) : null}
-
-                <Collapsible title="Policy & Guardrails">
-                  <Stack gap="xs">
-                    <Text size="xs" weight="semibold">
-                      Allowed:
-                    </Text>
-                    {template.allowedActions.map((line) => (
-                      <Text key={line} size="xs" muted>
-                        • {line}
-                      </Text>
-                    ))}
-                    <Text size="xs" weight="semibold">
-                      Never:
-                    </Text>
-                    {template.guardrails.map((line) => (
-                      <Text key={line} size="xs" muted>
-                        • {line}
-                      </Text>
-                    ))}
-                  </Stack>
-                </Collapsible>
-
-                <Row gap="xs" wrap>
-                  {!automation ? (
-                    <Button
-                      size="xs"
-                      variant="solid"
-                      tone="accent"
-                      icon="add"
-                      disabled={busy}
-                      onPress={() => createBotAutomation(template.id)}
-                    >
-                      Create Automation
-                    </Button>
-                  ) : (
-                    <>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        icon={automation.enabled ? 'pause' : 'play'}
-                        disabled={busy}
-                        onPress={() => toggleBotAutomation(automation.id, !automation.enabled)}
-                      >
-                        {automation.enabled ? 'Pause' : 'Resume'}
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        tone="danger"
-                        icon="delete"
-                        disabled={busy}
-                        onPress={() => deleteBotAutomation(automation.id)}
-                      >
-                        Remove
-                      </Button>
-                    </>
-                  )}
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    icon="play"
-                    disabled={busy}
-                    onPress={() => runBotNow(template.id)}
-                  >
-                    Run Now
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    icon="download"
-                    disabled={busy}
-                    onPress={() => exportBotSoul(item)}
-                  >
-                    Export SOUL.md
-                  </Button>
-                </Row>
-              </Box>
-            )
-          })}
-        </Stack>
-      )}
-    </Stack>
-  )
-}
-
 function CreatePrTab() {
   const cfg = read(configAtom)
   const projectKey = read(createProjectAtom)
@@ -1896,11 +2007,11 @@ function SettingsTab() {
       </Row>
 
       <Separator />
-      <Heading level={3}>Jira Data Center & Specs Repo (Bots)</Heading>
+      <Heading level={3}>Jira Data Center & Specs Repo (Linked Issues & MCP)</Heading>
 
       <Field
         label="Jira Server URL"
-        description="Self-hosted Jira Data Center / Server URL for On-Call Handoff, Spec Drafting, Backlog Cleanup, and Hands Off bots."
+        description="Optional self-hosted Jira Data Center URL for linked PR issue badges and the bitbucket-jira MCP server."
       >
         <Input
           label="Jira Server URL"
@@ -1984,7 +2095,7 @@ function SettingsTab() {
 
       <Field
         label="Default Agent"
-        description="Used for PR workflows and scheduled bot automations."
+        description="Used when launching PR Review or Fix CI / Feedback workflows."
       >
         <Select
           label="Default Agent"
@@ -1997,7 +2108,7 @@ function SettingsTab() {
 
       <Field
         label="Status Poll Interval (seconds)"
-        description="How often to refresh the active PR & CI status bar (minimum 15s, or 0 to disable)."
+        description="How often to refresh active PR & watched PR notifications (minimum 15s, or 0 to disable)."
       >
         <Input
           label="Status Poll Interval (seconds)"
@@ -2116,18 +2227,13 @@ export default function Panel() {
             set(activeTab, next)
             if (next === 'create') {
               void loadBranchesForCreate()
-            } else if (next === 'bots') {
-              void loadBots()
             }
           }}
         >
-          <Tab value="prs" label="PRs" icon="branch">
+          <Tab value="prs" label="Pull Requests" icon="branch">
             <PullRequestsTab />
           </Tab>
-          <Tab value="bots" label="Bots" icon="bot">
-            <BotsTab />
-          </Tab>
-          <Tab value="create" label="Create" icon="add">
+          <Tab value="create" label="Create PR" icon="add">
             <CreatePrTab />
           </Tab>
           <Tab value="settings" label="Settings" icon="settings">

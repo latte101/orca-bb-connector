@@ -24,7 +24,7 @@ import { createInterface } from 'node:readline'
 
 const SERVER_INFO = {
   name: 'bitbucket-jira',
-  version: '0.3.0'
+  version: '0.4.0'
 }
 
 const TOOLS = [
@@ -67,6 +67,20 @@ const TOOLS = [
         projectKey: { type: 'string', description: 'Bitbucket project key (defaults to BITBUCKET_DEFAULT_PROJECT).' },
         repoSlug: { type: 'string', description: 'Bitbucket repo slug (defaults to BITBUCKET_DEFAULT_REPO).' },
         prId: { type: 'number', description: 'Pull request ID.' }
+      }
+    }
+  },
+  {
+    name: 'bitbucket_get_pr_diff',
+    description: 'Fetch unified diff text for a changed file in a Bitbucket Data Center pull request.',
+    inputSchema: {
+      type: 'object',
+      required: ['prId', 'filePath'],
+      properties: {
+        projectKey: { type: 'string', description: 'Bitbucket project key (defaults to BITBUCKET_DEFAULT_PROJECT).' },
+        repoSlug: { type: 'string', description: 'Bitbucket repo slug (defaults to BITBUCKET_DEFAULT_REPO).' },
+        prId: { type: 'number', description: 'Pull request ID.' },
+        filePath: { type: 'string', description: 'Path of the file in the repository.' }
       }
     }
   },
@@ -304,6 +318,33 @@ async function callTool(name, args = {}) {
       type: c.type,
       path: c.path?.toString || ''
     }))
+  }
+
+  if (name === 'bitbucket_get_pr_diff') {
+    const { baseUrl, token } = requireBitbucket()
+    const { projectKey, repoSlug } = resolveRepo(args)
+    const encodedPath = String(args.filePath)
+      .split('/')
+      .map((s) => encodeURIComponent(s))
+      .join('/')
+    const { data } = await httpJson(
+      baseUrl,
+      token,
+      `${repoBase(projectKey, repoSlug)}/pull-requests/${Number(args.prId)}/diff/${encodedPath}?contextLines=3&withComments=false`
+    )
+    const lines = []
+    for (const d of data.diffs || []) {
+      lines.push(`--- a/${d.source?.toString || '/dev/null'}`)
+      lines.push(`+++ b/${d.destination?.toString || '/dev/null'}`)
+      for (const h of d.hunks || []) {
+        lines.push(`@@ -${h.sourceLine},${h.sourceSpan} +${h.destinationLine},${h.destinationSpan} @@`)
+        for (const seg of h.segments || []) {
+          const p = seg.type === 'ADDED' ? '+' : seg.type === 'REMOVED' ? '-' : ' '
+          for (const l of seg.lines || []) lines.push(`${p}${l.line || ''}`)
+        }
+      }
+    }
+    return lines.join('\n') || '(No textual diff available)'
   }
 
   if (name === 'bitbucket_get_commit_builds') {
